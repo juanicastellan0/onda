@@ -30,7 +30,8 @@ un archivo de audio o video después de instalarlo como predeterminado.
   izquierda avanza. Rueda para zoom hasta una ventana de 100 ms; Shift + rueda
   para buscar. La franja inferior permite navegar por toda la canción. El valor
   entre − y + indica los segundos visibles; un clic vuelve a 8.
-- **Video:** ocupa el lugar de la onda, y la franja inferior sirve para buscar. **V**
+- **Video:** ocupa el lugar de la onda, que se achica y comparte una sola línea con los
+  controles; ahí sirve para buscar. **V**
   alterna entre el video y la onda de su sonido. **F** o doble clic activa la pantalla
   completa, donde los controles se esconden al dejar quieto el mouse; Esc sale. La
   rueda y ↑/↓ cambian el volumen, y la pantalla no se apaga mientras se reproduce.

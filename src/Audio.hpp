@@ -28,12 +28,12 @@ public:
     bool loaded() const { return loaded_; } // The streams of the current file are known.
     void refreshFrame(); // Render the paused frame again, after the view changed size.
     std::vector<Track> audioTracks() const { return tracks("n-audio", "get-audio-tags"); }
-    std::vector<Track> subtitleTracks() const { return tracks("n-text", "get-text-tags"); }
+    std::vector<Track> subtitleTracks() const; // Those in the film, then the file beside it.
     int audioTrack() const;
     int subtitleTrack() const; // -1 when subtitles are off.
     void setAudioTrack(int index);
     void setSubtitleTrack(int index);
-    std::string subtitle() const { return subtitlesShown_ ? subtitles_.at(position()) : std::string(); }
+    std::string subtitle() const;
     void close();
     bool isOpen() const { return !path_.empty(); }
     void play(bool enabled);
@@ -49,7 +49,9 @@ public:
     PlaybackEvent poll();
 private:
     VideoSink video_;
-    Subtitles subtitles_;
+    Subtitles subtitles_, fileSubtitles_;
+    std::string subtitleFile_;
+    int embeddedSubtitles() const;
     GstElement* player_{};
     GstElement* sink_{}; // owned ref, independent of playbin
     GstBus* bus_{};
@@ -58,11 +60,11 @@ private:
     std::vector<GstDevice*> devices_;
     std::vector<Output> outputs_;
     std::string path_, outputId_;
-    bool playing_{}, silent_{}, withVideo_{}, loaded_{}, subtitlesShown_{true};
+    bool playing_{}, silent_{}, withVideo_{}, loaded_{}, subtitlesShown_{true}, useSubtitleFile_{};
     std::string missingVideo_, missingAudio_;
     double pendingSeek_{-1};
     // Exact seeks in video are slow: while one runs, only the latest request waits.
-    double seekTarget_{-1}, queuedSeek_{-1};
+    double seekTarget_{-1}, queuedSeek_{-1}, pausedAt_{-1};
     std::chrono::steady_clock::time_point seekStarted_;
     bool seekNow(double seconds);
     std::vector<Track> tracks(const char* count, const char* tagSignal) const;

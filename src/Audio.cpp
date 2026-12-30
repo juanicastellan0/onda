@@ -90,7 +90,7 @@ bool Audio::open(const std::string& path, bool autoplay, bool withVideo) {
     missingVideo_.clear();
     missingAudio_.clear();
     loaded_ = false;
-    pendingSeek_ = seekTarget_ = queuedSeek_ = -1;
+    pendingSeek_ = seekTarget_ = queuedSeek_ = pausedAt_ = -1;
     path_ = path;
     GError* error = nullptr;
     gchar* uri = gst_filename_to_uri(path.c_str(), &error);
@@ -100,10 +100,12 @@ bool Audio::open(const std::string& path, bool autoplay, bool withVideo) {
         return false;
     }
     const auto subtitles = withVideo ? subtitleFile(path) : std::string();
-    gchar* subtitleUri = subtitles.empty() ? nullptr : gst_filename_to_uri(subtitles.c_str(), nullptr);
-    g_object_set(player_, "uri", uri, "suburi", subtitleUri,
-        "flags", audioFlag | softVolumeFlag | (withVideo ? videoFlag | textFlag | deinterlaceFlag : 0u), nullptr);
-    g_free(subtitleUri);
+    // Not through playbin's "suburi": while paused, a seek can lose the line at its target.
+    subtitleFile_ = subtitles.empty() ? std::string() : std::filesystem::path(subtitles).filename().string();
+    if (subtitles.empty()) fileSubtitles_.clear();
+    else fileSubtitles_.read(subtitles);
+    useSubtitleFile_ = !subtitles.empty();
+    g_object_set(player_, "uri", uri, "flags", audioFlag | softVolumeFlag | (withVideo ? videoFlag | textFlag | deinterlaceFlag : 0u), nullptr);
     g_free(uri);
     playing_ = autoplay;
     if (gst_element_set_state(player_, autoplay ? GST_STATE_PLAYING : GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE) {
@@ -117,11 +119,12 @@ void Audio::close() {
     video_.reset();
     path_.clear();
     playing_ = loaded_ = false;
-    pendingSeek_ = seekTarget_ = queuedSeek_ = -1;
+    pendingSeek_ = seekTarget_ = queuedSeek_ = pausedAt_ = -1;
 }
 void Audio::play(bool enabled) {
     if (path_.empty()) return;
     playing_ = enabled;
+    if (enabled) pausedAt_ = -1;
     gst_element_set_state(player_, enabled ? GST_STATE_PLAYING : GST_STATE_PAUSED);
 }
 bool Audio::seek(double seconds) {
@@ -135,11 +138,13 @@ bool Audio::seek(double seconds) {
     seekStarted_ = std::chrono::steady_clock::now();
     return true;
 }
-void Audio::refreshFrame() { if (!playing_ && loaded_ && withVideo_ && seekTarget_ < 0) seek(position()); }
+void Audio::refreshFrame() { if (!playing_ && loaded_ && withVideo_ && seekTarget_ < 0) seek(pausedAt_ >= 0 ? pausedAt_ : position()); }
 bool Audio::seekNow(double seconds) {
     const double length = duration();
     seconds = std::max(0.0, seconds);
     if (length > 0) seconds = std::min(seconds, std::max(0.0, length - 0.001)); // Unknown while loading.
+    // Right after a seek the pipeline can still report the old position.
+    pausedAt_ = playing_ ? -1 : seconds;
     return gst_element_seek_simple(player_, GST_FORMAT_TIME,
         static_cast<GstSeekFlags>(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE),
         static_cast<gint64>(seconds * GST_SECOND));
@@ -177,17 +182,34 @@ int Audio::audioTrack() const {
     g_object_get(player_, "current-audio", &current, nullptr);
     return current;
 }
+int Audio::embeddedSubtitles() const {
+    int count = 0;
+    g_object_get(player_, "n-text", &count, nullptr);
+    return count;
+}
+std::vector<Track> Audio::subtitleTracks() const {
+    auto result = tracks("n-text", "get-text-tags");
+    if (!subtitleFile_.empty()) result.push_back({static_cast<int>(result.size()), subtitleFile_});
+    return result;
+}
 int Audio::subtitleTrack() const {
+    if (!subtitlesShown_) return -1;
+    if (useSubtitleFile_) return embeddedSubtitles();
     int current = -1;
     g_object_get(player_, "current-text", &current, nullptr);
-    return subtitlesShown_ ? current : -1;
+    return current;
+}
+std::string Audio::subtitle() const {
+    return !subtitlesShown_ ? std::string() : (useSubtitleFile_ ? fileSubtitles_ : subtitles_).at(position());
 }
 void Audio::setAudioTrack(int index) { g_object_set(player_, "current-audio", index, nullptr); }
 void Audio::setSubtitleTrack(int index) {
     subtitlesShown_ = index >= 0;
+    if (index < 0) return;
+    useSubtitleFile_ = !subtitleFile_.empty() && index >= embeddedSubtitles();
     int current = -1;
     g_object_get(player_, "current-text", &current, nullptr);
-    if (index < 0 || index == current) return;
+    if (useSubtitleFile_ || index == current) return;
     subtitles_.clear();
     g_object_set(player_, "current-text", index, nullptr);
 }
@@ -249,7 +271,7 @@ PlaybackEvent Audio::poll() {
             event.missingDecoder = missingVideo_.empty() ? missingAudio_ : missingVideo_;
             if (error) g_error_free(error);
             playing_ = false;
-            pendingSeek_ = seekTarget_ = queuedSeek_ = -1;
+            pendingSeek_ = seekTarget_ = queuedSeek_ = pausedAt_ = -1;
             gst_element_set_state(player_, GST_STATE_NULL);
             break;
         }

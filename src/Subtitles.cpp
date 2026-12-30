@@ -19,6 +19,7 @@ Subtitles::Subtitles() {
     gst_app_sink_set_callbacks(GST_APP_SINK(sink_), &callbacks, this, nullptr);
 }
 Subtitles::~Subtitles() {
+    stopReading();
     gst_element_set_state(sink_, GST_STATE_NULL);
     gst_object_unref(sink_);
 }
@@ -53,7 +54,36 @@ std::string Subtitles::at(double seconds) const {
     }
     return {};
 }
+void Subtitles::stopReading() {
+    if (!reader_) return;
+    gst_element_set_state(reader_, GST_STATE_NULL);
+    gst_object_unref(reader_);
+    reader_ = nullptr;
+}
+void Subtitles::read(const std::string& path) {
+    clear();
+    GstElement* source = gst_element_factory_make("uridecodebin", nullptr);
+    gchar* uri = gst_filename_to_uri(path.c_str(), nullptr);
+    if (!source || !uri) {
+        if (source) gst_object_unref(source);
+        g_free(uri);
+        return;
+    }
+    GstCaps* caps = gst_caps_from_string("text/x-raw");
+    g_object_set(source, "uri", uri, "caps", caps, nullptr);
+    gst_caps_unref(caps);
+    g_free(uri);
+    reader_ = gst_pipeline_new(nullptr);
+    gst_bin_add_many(GST_BIN(reader_), source, sink_, nullptr);
+    g_signal_connect(source, "pad-added", G_CALLBACK(+[](GstElement*, GstPad* pad, gpointer sink) {
+        GstPad* input = gst_element_get_static_pad(static_cast<GstElement*>(sink), "sink");
+        if (!gst_pad_is_linked(input)) gst_pad_link(pad, input);
+        gst_object_unref(input);
+    }), sink_);
+    gst_element_set_state(reader_, GST_STATE_PLAYING);
+}
 void Subtitles::clear() {
+    stopReading();
     std::lock_guard lock(mutex_);
     cues_.clear();
 }

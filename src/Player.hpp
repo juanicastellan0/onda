@@ -105,6 +105,7 @@ private:
     void preferWave(bool wave);
     void showControls();
     void updateFilm();
+    void layoutFilmBar();
     void showTracksMenu();
     void setSubtitles(int index);
     void changeVolume(double delta);
@@ -130,6 +131,7 @@ private:
     void showArtist();
     void layoutTime();
     bool wide() const { return getWidth() >= 900; }
+    int barHeight() const { return showingFilm() ? 60 : wide() ? 96 : 80; }
     bool layoutIsSound() const;
     void saveSettings();
     void restoreSettings();

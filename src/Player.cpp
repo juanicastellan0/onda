@@ -48,8 +48,8 @@ Player::Player() {
     setLookAndFeel(&look_);
     setWantsKeyboardFocus(true);
     addChildComponent(video_);
-    addAndMakeVisible(wave_);
     addChildComponent(bar_);
+    addAndMakeVisible(wave_);
     for (auto* button : {&libraryButton_, &queueButton_, &open_, &folder_, &clear_, &zoomOut_, &zoomReset_, &zoomIn_, &shuffle_, &previous_, &play_, &next_, &repeat_, &tracks_, &view_, &fullscreen_}) addAndMakeVisible(button);
     for (auto* label : {&title_, &artist_, &position_, &remaining_, &volumeText_, &queueTitle_}) {
         addAndMakeVisible(label);
@@ -168,11 +168,11 @@ Player::~Player() {
 void Player::paint(juce::Graphics& g) {
     g.fillAll(colours::bg);
     g.setColour(colours::panel);
-    if (panel_ != Panel::none) g.fillRect(0, headerHeight, panelWidth, getHeight() - headerHeight - (wide() ? 96 : 80));
+    if (panel_ != Panel::none) g.fillRect(0, headerHeight, panelWidth, getHeight() - headerHeight - barHeight());
     if (zoomIn_.isVisible()) g.fillRoundedRectangle(zoomOut_.getBounds().getUnion(zoomIn_.getBounds()).toFloat(), 8);
 }
 void Player::resized() {
-    const int w = getWidth(), h = getHeight(), margin = wide() ? 24 : 16, bar = wide() ? 96 : 80, control = 44;
+    const int w = getWidth(), h = getHeight(), margin = wide() ? 24 : 16, bar = barHeight(), control = 44;
     const bool film = showingFilm(), full = theatre(), controls = !full || controlsShown_;
     for (juce::Component* c : std::initializer_list<juce::Component*>{&libraryButton_, &queueButton_, &open_, &title_, &artist_}) c->setVisible(!full);
     for (auto* button : {&zoomOut_, &zoomReset_, &zoomIn_}) button->setVisible(!film);
@@ -180,7 +180,8 @@ void Player::resized() {
     view_.setVisible(film_ && !full);
     browser_.setVisible(!full && panel_ == Panel::library);
     for (juce::Component* c : std::initializer_list<juce::Component*>{&queueList_, &queueTitle_, &clear_, &folder_}) c->setVisible(!full && panel_ == Panel::queue);
-    for (juce::Component* c : std::initializer_list<juce::Component*>{&wave_, &shuffle_, &previous_, &play_, &next_, &repeat_, &position_, &remaining_, &output_, &volume_}) c->setVisible(controls);
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&wave_, &previous_, &play_, &next_, &position_, &remaining_, &output_, &volume_}) c->setVisible(controls);
+    for (auto* button : {&shuffle_, &repeat_}) button->setVisible(controls && (!film || w >= 1000));
     video_.setVisible(film);
     fullscreen_.setVisible(film_ && controls);
     bar_.setVisible(full && controls);
@@ -217,19 +218,14 @@ void Player::resized() {
         queueTitle_.setBounds(top.withTrimmedLeft(8));
         queueList_.setBounds(area.withTrimmedTop(4));
     }
-    const int strip = h < 560 ? 48 : 72;
-    if (full) {
-        video_.setBounds(getLocalBounds());
-        wave_.setBounds(0, h - bar - strip, w, strip);
-        bar_.setBounds(0, h - bar, w, bar);
-    } else if (film) {
-        wave_.setBounds(body.removeFromBottom(strip));
-        video_.setBounds(body);
-    } else wave_.setBounds(body);
-    video_.setBottomInset(full && controls ? bar + strip : 0);
+    if (full) bar_.setBounds(0, h - bar, w, bar);
+    if (film) video_.setBounds(full ? getLocalBounds() : body);
+    else wave_.setBounds(body);
+    video_.setBottomInset(full && controls ? bar : 0);
     notice_.setBounds((full ? getLocalBounds() : body).reduced(16).removeFromTop(40));
 
     const int middle = h - bar / 2, y = middle - control / 2;
+    if (film) { layoutFilmBar(); repaint(); return; }
     int x = (w - 272) / 2;
     for (auto* button : {&shuffle_, &previous_}) { button->setBounds(x, y, control, control); x += control + 8; }
     play_.setBounds(x, middle - 32, 64, 64);
@@ -245,6 +241,26 @@ void Player::resized() {
     output_.setBounds(volume_.getX() - 12 - outputWidth, middle - 18, outputWidth, 36);
     layoutTime();
     repaint();
+}
+// Under a film everything shares one line, and the waveform takes the room that is left.
+void Player::layoutFilmBar() {
+    constexpr int control = 44;
+    auto line = getLocalBounds().removeFromBottom(barHeight()).withSizeKeepingCentre(getWidth() - 16, control);
+    for (auto* button : {&previous_, &play_, &next_}) { button->setBounds(line.removeFromLeft(control)); line.removeFromLeft(4); }
+    layoutTime();
+    line.setLeft(position_.getRight() + 4);
+    fullscreen_.setBounds(line.removeFromRight(control));
+    line.removeFromRight(4);
+    const bool roomy = shuffle_.isVisible() || getWidth() >= 1000;
+    volumeText_.setVisible(false);
+    volume_.setBounds(line.removeFromRight(roomy ? 100 : 70));
+    line.removeFromRight(8);
+    output_.setBounds(line.removeFromRight(roomy ? 150 : 100).withSizeKeepingCentre(roomy ? 150 : 100, 36));
+    line.removeFromRight(8);
+    if (roomy) for (auto* button : {&repeat_, &shuffle_}) button->setBounds(line.removeFromRight(control));
+    remaining_.setBounds(line.removeFromRight(72));
+    line.removeFromRight(4);
+    wave_.setBounds(line);
 }
 void Player::toggleFullscreen() {
     auto* peer = getPeer();
@@ -317,9 +333,8 @@ void Player::updateFilm() {
     }
     video_.setSubtitle(showingFilm() ? juce::String::fromUTF8(audio_.subtitle().c_str()) : juce::String());
     if (refreshAt_ != 0 && now >= refreshAt_) { refreshAt_ = 0; audio_.refreshFrame(); }
-    if (!audio_.playing()) showControls();
-    const bool pointing = wave_.isMouseOverOrDragging() || bar_.getScreenBounds().contains(lastMouse_) || output_.isPopupActive();
-    if (theatre() && controlsShown_ && !pointing && now - lastActivity_ > 2500) {
+    const bool busy = juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown() || output_.isPopupActive();
+    if (theatre() && controlsShown_ && !busy && now - lastActivity_ > 2500) {
         controlsShown_ = false;
         video_.setMouseCursor(juce::MouseCursor::NoCursor);
         resized();
@@ -327,13 +342,14 @@ void Player::updateFilm() {
     idle_.set(showingFilm() && audio_.playing());
 }
 void Player::layoutTime() {
-    const int margin = wide() ? 24 : 16, middle = getHeight() - (wide() ? 96 : 80) / 2;
-    const auto font = juce::Font(juce::FontOptions(wide() ? 32.0f : 24.0f, juce::Font::bold));
+    const bool film = showingFilm();
+    const int left = film ? next_.getRight() + 8 : wide() ? 24 : 16, middle = getHeight() - barHeight() / 2;
+    const auto font = juce::Font(juce::FontOptions(film ? 18.0f : wide() ? 32.0f : 24.0f, juce::Font::bold));
     // Sized for the widest digits, so the remaining time does not shake while playing.
     const auto widest = juce::String::repeatedString("0", position_.getText().length() - 1);
     position_.setFont(font);
-    position_.setBounds(margin, middle - 22, juce::GlyphArrangement::getStringWidthInt(font, widest) + (wide() ? 16 : 12), 44);
-    remaining_.setBounds(position_.getRight() + 4, middle - 20, 72, 44);
+    position_.setBounds(left, middle - 22, juce::GlyphArrangement::getStringWidthInt(font, widest) + (wide() && !film ? 16 : 12), 44);
+    if (!film) remaining_.setBounds(position_.getRight() + 4, middle - 20, 72, 44);
 }
 void Player::choose(bool folder) {
     chooser_ = std::make_unique<juce::FileChooser>(folder ? "Agregar carpeta" : "Abrir archivos", lastFolder_, folder ? "" : extensions);
@@ -521,7 +537,7 @@ void Player::timerCallback() {
     const auto now = timeText(position);
     const bool resized = now.length() != position_.getText().length();
     position_.setText(now, juce::dontSendNotification);
-    if (resized) layoutTime();
+    if (resized) this->resized(); // Under a film the waveform moves too.
     remaining_.setText(duration > 0 ? juce::String(u8"−") + timeText(duration - position) : juce::String(), juce::dontSendNotification);
     play_.setIcon(audio_.playing() ? Icon::pause : Icon::play);
     play_.setTitle(audio_.playing() ? "Pausar" : "Reproducir");
@@ -766,7 +782,7 @@ bool Player::runFilmSmokeStep(int step, const juce::File& film, const juce::File
         const auto size = getBounds();
         bool sound = true;
         for (int width = 720; width <= 1600; width += 40) {
-            for (const auto panel : {Panel::none, Panel::queue}) { setSize(width, 420 + (width - 720) / 2); showPanel(panel); sound = sound && layoutIsSound(); }
+            for (const auto panel : {Panel::none, Panel::queue}) { setSize(width, 420 + (width - 720) / 2); showPanel(panel); sound = sound && layoutIsSound() && (!showingFilm() || wave_.getWidth() >= 150); }
         }
         showPanel(Panel::none);
         setBounds(size);
@@ -781,7 +797,7 @@ bool Player::runFilmSmokeStep(int step, const juce::File& film, const juce::File
     }
     if (step == 1) {
         const bool playing = title_.getText() == film.getFileNameWithoutExtension() && audio_.playing() && audio_.position() > .1 && video_.hasPicture() && hasTracks_;
-        const bool sized = audio_.video().videoSize().width > 0 && wave_.getY() == video_.getBottom();
+        const bool sized = audio_.video().videoSize().width > 0 && wave_.getHeight() <= 44 && wave_.getBounds().getCentreY() == play_.getBounds().getCentreY() && video_.getBottom() <= wave_.getY();
         audio_.play(false);
         wave_.onSeek(2.5);
         return playing && sized && everySize();
@@ -803,9 +819,10 @@ bool Player::runFilmSmokeStep(int step, const juce::File& film, const juce::File
         const bool hidden = !controlsShown_ && !play_.isVisible() && !bar_.isVisible();
         capture("-theatre");
         audio_.play(false);
+        showControls();
         return hidden;
     }
-    const bool shown = controlsShown_ && play_.isVisible() && bar_.isVisible() && layoutIsSound();
+    const bool shown = controlsShown_ && play_.isVisible() && bar_.isVisible() && getComponentAt(wave_.getBounds().getCentre()) == &wave_ && layoutIsSound();
     capture("-theatre-controls");
     fullscreenOn_ = false;
     resized();

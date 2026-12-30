@@ -249,6 +249,12 @@ void videoTests(const fs::path& directory) {
     require(waitFor([&] { audio.poll(); return std::abs(audio.video().frameTime() - 1.95) < .05; }) && audio.subtitle().empty(), "no text between subtitles");
     audio.seek(2.5);
     require(waitFor([&] { audio.poll(); return !audio.subtitle().empty(); }), "subtitle after a seek");
+    // Redrawing the paused picture right after a seek must not undo it, nor lose the text.
+    for (const double target : {.5, 3.4, 1.5, 2.6, .3}) {
+        audio.seek(target);
+        for (int i = 0; i < 4; ++i) { audio.poll(); audio.refreshFrame(); std::this_thread::sleep_for(std::chrono::milliseconds(30)); }
+        require(waitFor([&] { audio.poll(); return std::abs(audio.video().frameTime() - target) < .05; }) && std::abs(audio.position() - target) < .05 && !audio.subtitle().empty(), "seek and redraw while paused");
+    }
     audio.setSubtitleTrack(-1);
     require(audio.subtitleTrack() == -1 && audio.subtitle().empty(), "subtitles off");
     audio.setSubtitleTrack(0);
