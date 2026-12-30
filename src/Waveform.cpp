@@ -1,5 +1,6 @@
 #include "Waveform.hpp"
 #include <gst/app/gstappsink.h>
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -88,25 +89,47 @@ void WaveformBuilder::flush() {
 Waveform WaveformBuilder::finish() { flush(); data_.buildLevels(); return std::move(data_); }
 
 Waveform decodeWaveform(const std::string& path, std::stop_token stop, std::string& error) {
-    // Playbin chooses only an audio stream, avoiding unlinked video pads / attached artwork.
-    GstElement* pipeline = gst_element_factory_make("playbin", nullptr);
+    GstElement* pipeline = gst_pipeline_new(nullptr);
+    GstElement* source = gst_element_factory_make("uridecodebin", nullptr);
     GError* parseError = nullptr;
     GstElement* sinkBin = gst_parse_bin_from_description(
         "audioconvert ! audioresample ! audio/x-raw,format=F32LE,channels=2,rate=24000 ! "
         "appsink name=wave sync=false max-buffers=8 wait-on-eos=false", TRUE, &parseError);
-    if (!pipeline || !sinkBin || parseError) {
+    if (!source || !sinkBin || parseError) {
         error = parseError ? parseError->message : "No se pudo crear el decodificador";
         if (parseError) g_error_free(parseError);
-        if (pipeline) gst_object_unref(pipeline);
+        if (source) gst_object_unref(source);
         if (sinkBin) gst_object_unref(sinkBin);
+        gst_object_unref(pipeline);
         return {};
     }
     GstElement* sink = gst_bin_get_by_name(GST_BIN(sinkBin), "wave");
+    gst_bin_add_many(GST_BIN(pipeline), source, sinkBin, nullptr);
     gchar* uri = gst_filename_to_uri(path.c_str(), nullptr);
-    gst_object_ref_sink(sinkBin);
-    g_object_set(pipeline, "uri", uri, "audio-sink", sinkBin, "flags", 2u, nullptr);
-    gst_object_unref(sinkBin);
+    g_object_set(source, "uri", uri, nullptr);
     g_free(uri);
+    // Leave pictures compressed: decoding a film here would slow down its own playback.
+    g_signal_connect(source, "autoplug-select", G_CALLBACK(+[](GstElement*, GstPad*, GstCaps*, GstElementFactory* factory, gpointer) -> int {
+        constexpr int tryFactory = 0; // GstAutoplugSelectResult is not in the public headers.
+        constexpr int exposePad = 1;
+        return gst_element_factory_list_is_type(factory, GST_ELEMENT_FACTORY_TYPE_DECODER) &&
+            gst_element_factory_list_is_type(factory, GST_ELEMENT_FACTORY_TYPE_MEDIA_VIDEO | GST_ELEMENT_FACTORY_TYPE_MEDIA_IMAGE) ? exposePad : tryFactory;
+    }), nullptr);
+    struct Link { GstElement* target; std::atomic<bool> silent{}; } link{sinkBin};
+    g_signal_connect(source, "pad-added", G_CALLBACK(+[](GstElement*, GstPad* pad, gpointer data) {
+        GstCaps* caps = gst_pad_get_current_caps(pad);
+        const bool audio = caps && gst_structure_has_name(gst_caps_get_structure(caps, 0), "audio/x-raw");
+        if (caps) gst_caps_unref(caps);
+        GstPad* input = gst_element_get_static_pad(static_cast<Link*>(data)->target, "sink");
+        if (audio && !gst_pad_is_linked(input)) gst_pad_link(pad, input);
+        gst_object_unref(input);
+    }), &link);
+    g_signal_connect(source, "no-more-pads", G_CALLBACK(+[](GstElement*, gpointer data) {
+        auto* self = static_cast<Link*>(data);
+        GstPad* input = gst_element_get_static_pad(self->target, "sink");
+        self->silent = !gst_pad_is_linked(input);
+        gst_object_unref(input);
+    }), &link);
     GstBus* bus = gst_element_get_bus(pipeline);
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
     WaveformBuilder builder;
@@ -132,6 +155,7 @@ Waveform decodeWaveform(const std::string& path, std::stop_token stop, std::stri
                 gst_message_unref(message);
                 break;
             }
+            if (link.silent) { error = "El archivo no contiene audio"; break; }
             if (gst_app_sink_is_eos(GST_APP_SINK(sink))) break;
             if (std::chrono::steady_clock::now() - lastSample > std::chrono::seconds(15)) {
                 error = "El archivo no contiene audio decodificable";

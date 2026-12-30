@@ -1,6 +1,7 @@
 #pragma once
 #include "Waveform.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <functional>
 #include <memory>
 
@@ -16,6 +17,10 @@ public:
     void setWave(std::shared_ptr<const Waveform> wave);
     void setPosition(double seconds, bool playing);
     void setStatus(const juce::String& status);
+    // Length of the file, known before the analysis ends. A film can outlast its sound.
+    void setDuration(double seconds, bool isFilm);
+    void setStripOnly(bool stripOnly); // Only the overview, as the seek bar under a film.
+    int stripHeight() const { return getHeight() < 400 && !stripOnly_ ? 48 : stripOnly_ ? getHeight() : 72; }
     void zoom(double factor);
     void fit();
     View visibleRange() const { return view_; }
@@ -29,13 +34,14 @@ public:
 private:
     std::shared_ptr<const Waveform> wave_;
     View view_;
-    double position_{};
-    bool dragging_{}, pressedOnOverview_{};
+    double position_{}, duration_{};
+    bool dragging_{}, pressedOnOverview_{}, stripOnly_{};
     double pressPosition_{};
     View pressView_;
     juce::String status_{u8"Abrí un archivo o arrastrá tu música acá"};
     juce::Image overview_, detail_;
     View imageView_{-1, -1};
+    double total() const { return std::max(duration_, wave_ ? wave_->seconds() : 0.0); }
     juce::Rectangle<int> mainArea() const;
     juce::Rectangle<int> stripArea() const;
     void drawWave(juce::Image&, View, juce::Colour background, bool dimPlayed) const;

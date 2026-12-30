@@ -17,32 +17,49 @@ juce::String timeText(double seconds) {
     if (total >= 3600) return juce::String(total / 3600) + ":" + juce::String((total / 60) % 60).paddedLeft('0', 2) + ":" + juce::String(total % 60).paddedLeft('0', 2);
     return juce::String(total / 60) + ":" + juce::String(total % 60).paddedLeft('0', 2);
 }
-juce::Rectangle<int> WaveView::mainArea() const { return getLocalBounds().withTrimmedBottom(stripArea().getHeight() + rulerHeight); }
-juce::Rectangle<int> WaveView::stripArea() const { return getLocalBounds().removeFromBottom(getHeight() < 400 ? 48 : 72); }
+juce::Rectangle<int> WaveView::mainArea() const { return stripOnly_ ? juce::Rectangle<int>() : getLocalBounds().withTrimmedBottom(stripArea().getHeight() + rulerHeight); }
+juce::Rectangle<int> WaveView::stripArea() const { return getLocalBounds().removeFromBottom(stripHeight()); }
 void WaveView::setWave(std::shared_ptr<const Waveform> wave) {
     wave_ = std::move(wave);
-    position_ = wave_ ? std::clamp(position_, 0.0, wave_->seconds()) : 0;
+    if (wave_ && wave_->points.empty()) wave_.reset();
+    if (!wave_) duration_ = 0;
+    position_ = wave_ ? std::clamp(position_, 0.0, total()) : 0;
     dragging_ = false;
-    view_ = wave_ ? centredView(position_, std::min(8.0, 2 * wave_->seconds()), wave_->seconds()) : View{};
+    view_ = wave_ ? centredView(position_, std::min(8.0, 2 * total()), total()) : View{};
     status_ = {};
     overview_ = {}; detail_ = {};
     repaint();
 }
 void WaveView::setStatus(const juce::String& status) { status_ = status; repaint(); }
+void WaveView::setDuration(double seconds, bool isFilm) {
+    // For music the analysis is exact; container lengths can differ by a few milliseconds.
+    const double duration = wave_ && !isFilm ? 0 : std::max(0.0, seconds);
+    if (std::abs(duration - duration_) < .001) return;
+    duration_ = duration;
+    overview_ = {};
+    repaint();
+}
+void WaveView::setStripOnly(bool stripOnly) {
+    if (stripOnly_ == stripOnly) return;
+    stripOnly_ = stripOnly;
+    resized();
+    repaint();
+}
 void WaveView::setPosition(double seconds, bool playing) {
     juce::ignoreUnused(playing);
-    const double position = wave_ ? std::clamp(seconds, 0.0, wave_->seconds()) : std::max(0.0, seconds);
+    const double position = wave_ ? std::clamp(seconds, 0.0, total()) : std::max(0.0, seconds);
     if (position == position_) return;
     position_ = position;
-    if (wave_) view_ = centredView(position_, view_.length, wave_->seconds());
-    repaint();
+    if (wave_) view_ = centredView(position_, view_.length, total());
+    if (stripOnly_ || !wave_) repaint(stripArea());
+    else repaint();
 }
 void WaveView::zoom(double factor) {
     if (!wave_) return;
-    view_ = zoomCentredView(view_, factor, position_, wave_->seconds());
+    view_ = zoomCentredView(view_, factor, position_, total());
     repaint();
 }
-void WaveView::fit() { if (wave_) { view_ = centredView(position_, 2 * wave_->seconds(), wave_->seconds()); repaint(); } }
+void WaveView::fit() { if (wave_) { view_ = centredView(position_, 2 * total(), total()); repaint(); } }
 void WaveView::resized() { overview_ = {}; detail_ = {}; }
 // Three bands on top of each other, tallest at the back, so a kick, a voice and a hi-hat stay
 // readable at the same time. The tallest always reaches the true peak of the audio.
@@ -96,13 +113,11 @@ void WaveView::paint(juce::Graphics& g) {
     const auto area = mainArea(), strip = stripArea();
     g.setColour(colours::panel);
     g.fillRect(strip);
-    if (!wave_) {
+    if (!wave_ && !area.isEmpty()) {
         g.setColour(colours::muted);
         g.setFont(juce::FontOptions(17));
         g.drawFittedText(status_, area.reduced(30), juce::Justification::centred, 3);
-        return;
     }
-    if (area.isEmpty()) return;
     const float scale = std::clamp(g.getInternalContext().getPhysicalPixelScaleFactor(), 1.0f, 3.0f);
     const auto fits = [scale](const juce::Image& image, juce::Rectangle<int> bounds) {
         return image.isValid() && image.getWidth() == static_cast<int>(std::ceil(bounds.getWidth() * scale)) && image.getHeight() == static_cast<int>(std::ceil(bounds.getHeight() * scale));
@@ -110,57 +125,67 @@ void WaveView::paint(juce::Graphics& g) {
     const auto blank = [scale](juce::Rectangle<int> bounds) {
         return juce::Image(juce::Image::RGB, static_cast<int>(std::ceil(bounds.getWidth() * scale)), static_cast<int>(std::ceil(bounds.getHeight() * scale)), false, juce::SoftwareImageType());
     };
-    if (!fits(detail_, area) || imageView_.start != view_.start || imageView_.length != view_.length) {
-        if (!fits(detail_, area)) detail_ = blank(area);
-        drawWave(detail_, view_, colours::bg, true);
-        imageView_ = view_;
+    if (wave_ && !area.isEmpty()) {
+        if (!fits(detail_, area) || imageView_.start != view_.start || imageView_.length != view_.length) {
+            if (!fits(detail_, area)) detail_ = blank(area);
+            drawWave(detail_, view_, colours::bg, true);
+            imageView_ = view_;
+        }
+        const int centre = area.getCentreX();
+        g.drawImage(detail_, area.toFloat());
+        const auto ruler = juce::Rectangle<int>(area.getX(), area.getBottom(), area.getWidth(), rulerHeight);
+        const double pixelsPerSecond = area.getWidth() / view_.length;
+        double grid = 3600;
+        for (double step : {.01, .02, .05, .1, .2, .5, 1., 2., 5., 10., 15., 30., 60., 120., 300., 600., 1800.}) {
+            if (step * pixelsPerSecond >= 80) { grid = step; break; }
+        }
+        g.setFont(juce::FontOptions(12));
+        for (auto tick = static_cast<juce::int64>(std::ceil(std::max(0.0, view_.start) / grid)); ; ++tick) {
+            const double time = static_cast<double>(tick) * grid;
+            if (time > total() || time > view_.start + view_.length) break;
+            const int x = area.getX() + static_cast<int>((time - view_.start) * pixelsPerSecond);
+            g.setColour(colours::muted.withAlpha(0.45f));
+            g.fillRect(x, ruler.getY(), 1, 5);
+            g.setColour(colours::muted);
+            g.drawText(tickText(time + 1e-6, grid < 1), x - 40, ruler.getY() + 6, 80, 18, juce::Justification::centred);
+        }
+        g.setColour(colours::playhead);
+        g.fillRect(static_cast<float>(centre) - 1, static_cast<float>(area.getY()), 2.0f, static_cast<float>(area.getHeight() + 5));
     }
-    if (!fits(overview_, strip)) {
-        overview_ = blank(strip);
-        drawWave(overview_, {0, wave_->seconds()}, colours::panel, false);
+    if (total() <= 0) return; // Nothing to navigate.
+    const auto stripX = [&](double seconds) { return static_cast<float>(strip.getX() + seconds / total() * strip.getWidth()); };
+    if (wave_) {
+        if (!fits(overview_, strip)) {
+            overview_ = blank(strip);
+            drawWave(overview_, {0, total()}, colours::panel, false);
+        }
+        g.drawImage(overview_, strip.toFloat());
+    } else {
+        // Usable as a plain progress bar until the analysis is ready, or if there is no sound.
+        g.setColour(colours::muted.withAlpha(0.5f));
+        g.fillRect(strip.withSizeKeepingCentre(strip.getWidth(), 3));
     }
-    const int centre = area.getCentreX();
-    g.drawImage(detail_, area.toFloat());
-    const auto ruler = juce::Rectangle<int>(area.getX(), area.getBottom(), area.getWidth(), rulerHeight);
-    const double pixelsPerSecond = area.getWidth() / view_.length;
-    double grid = 3600;
-    for (double step : {.01, .02, .05, .1, .2, .5, 1., 2., 5., 10., 15., 30., 60., 120., 300., 600., 1800.}) {
-        if (step * pixelsPerSecond >= 80) { grid = step; break; }
-    }
-    g.setFont(juce::FontOptions(12));
-    for (auto tick = static_cast<juce::int64>(std::ceil(std::max(0.0, view_.start) / grid)); ; ++tick) {
-        const double time = static_cast<double>(tick) * grid;
-        if (time > wave_->seconds() || time > view_.start + view_.length) break;
-        const int x = area.getX() + static_cast<int>((time - view_.start) * pixelsPerSecond);
-        g.setColour(colours::muted.withAlpha(0.45f));
-        g.fillRect(x, ruler.getY(), 1, 5);
-        g.setColour(colours::muted);
-        g.drawText(tickText(time + 1e-6, grid < 1), x - 40, ruler.getY() + 6, 80, 18, juce::Justification::centred);
-    }
-    g.setColour(colours::playhead);
-    g.fillRect(static_cast<float>(centre) - 1, static_cast<float>(area.getY()), 2.0f, static_cast<float>(area.getHeight() + 5));
-
-    const auto stripX = [&](double seconds) { return static_cast<float>(strip.getX() + seconds / wave_->seconds() * strip.getWidth()); };
-    g.drawImage(overview_, strip.toFloat());
     g.setColour(colours::panel.withAlpha(playedDim));
     g.fillRect(strip.toFloat().withRight(stripX(position_)));
-    const float from = stripX(std::max(0.0, view_.start)), to = stripX(std::min(wave_->seconds(), view_.start + view_.length));
-    g.setColour(colours::text.withAlpha(0.16f));
-    g.fillRect(from, static_cast<float>(strip.getY()), std::max(3.0f, to - from), static_cast<float>(strip.getHeight()));
+    if (wave_ && !stripOnly_) {
+        const float from = stripX(std::max(0.0, view_.start)), to = stripX(std::min(total(), view_.start + view_.length));
+        g.setColour(colours::text.withAlpha(0.16f));
+        g.fillRect(from, static_cast<float>(strip.getY()), std::max(3.0f, to - from), static_cast<float>(strip.getHeight()));
+    }
     g.setColour(colours::playhead);
     g.fillRect(stripX(position_) - 1, static_cast<float>(strip.getY()), 2.0f, static_cast<float>(strip.getHeight()));
 }
 void WaveView::requestSeek(double seconds) {
-    if (!wave_) return;
-    const double target = std::clamp(seconds, 0.0, wave_->seconds());
+    if (total() <= 0) return;
+    const double target = std::clamp(seconds, 0.0, total());
     setPosition(target, false);
     if (onSeek) onSeek(target);
 }
 void WaveView::seekAt(const juce::MouseEvent& e, bool overview) {
-    if (!wave_) return;
+    if (total() <= 0 || (!wave_ && !overview)) return;
     const auto area = overview ? stripArea() : mainArea();
     const double fraction = std::clamp(static_cast<double>(e.x - area.getX()) / area.getWidth(), 0.0, 1.0);
-    requestSeek(overview ? fraction * wave_->seconds() : pressView_.start + fraction * pressView_.length);
+    requestSeek(overview ? fraction * total() : pressView_.start + fraction * pressView_.length);
 }
 void WaveView::mouseDown(const juce::MouseEvent& e) {
     dragging_ = false;
@@ -170,8 +195,8 @@ void WaveView::mouseDown(const juce::MouseEvent& e) {
     if (pressedOnOverview_) seekAt(e, true);
 }
 void WaveView::mouseDrag(const juce::MouseEvent& e) {
-    if (!wave_) return;
     if (pressedOnOverview_) { seekAt(e, true); return; }
+    if (!wave_) return;
     if (!mainArea().contains(e.getMouseDownPosition())) return;
     if (e.getDistanceFromDragStart() < 3 && !dragging_) return;
     dragging_ = true;
@@ -182,7 +207,7 @@ void WaveView::mouseUp(const juce::MouseEvent& e) {
     dragging_ = false;
 }
 void WaveView::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
-    if (!wave_) return;
+    if (!wave_ || stripOnly_) return;
     if (e.mods.isShiftDown() || std::abs(wheel.deltaX) > std::abs(wheel.deltaY)) {
         const double delta = std::abs(wheel.deltaX) > std::abs(wheel.deltaY) ? wheel.deltaX : wheel.deltaY;
         requestSeek(position_ - delta * view_.length);

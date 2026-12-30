@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install only for the current user; save and conditionally restore audio associations."""
+"""Install only for the current user; save and conditionally restore audio and video associations."""
 import argparse
 import configparser
 import json
@@ -91,29 +91,34 @@ if launcher.is_symlink() or launcher.exists():
     launcher.unlink()
 launcher.symlink_to(app / 'Onda')
 
-mime_types = sorted({line.strip() for line in Path('/usr/share/mime/types').read_text().splitlines() if line.startswith('audio/')} |
-                    {'application/ogg', 'application/x-ogg', 'application/x-flac'})
+known_types = Path('/usr/share/mime/types').read_text().split()
+# Containers registered outside audio/ and video/. A playlist is not a film.
+mime_types = sorted({mime for mime in known_types if mime.startswith(('audio/', 'video/')) and not (mime.startswith('video/') and 'mpegurl' in mime)} |
+                    {'application/ogg', 'application/x-ogg', 'application/x-flac', 'application/x-matroska', 'application/mxf',
+                     'application/vnd.ms-asf', 'application/vnd.rn-realmedia', 'application/x-extension-mp4', 'application/x-flash-video'})
+# Ask before registering Onda: afterwards the desktop may already answer with Onda itself.
+# An empty value means there was no choice to restore, so the desktop goes back to its own.
+previous = json.loads(backup.read_text()) if backup.exists() else {}
+if args.default and not args.no_default:
+    previous = {mime: '' if value == 'onda.desktop' else value
+                for mime, value in ({mime: query(mime) for mime in mime_types if mime not in previous} | previous).items()}
 executable = str(app / 'Onda')
 if not re.fullmatch(r'[/A-Za-z0-9_.+-]+', executable):
     executable = '"' + executable.replace('\\', '\\\\').replace('"', '\\"').replace('`', '\\`').replace('$', '\\$') + '"'
-desktop.write_text('[Desktop Entry]\nType=Application\nName=Onda\nGenericName=Reproductor de música\n'
-                   'Comment=Música local con forma de onda y selector de salida\n'
+desktop.write_text('[Desktop Entry]\nType=Application\nName=Onda\nGenericName=Reproductor de música y video\n'
+                   'Comment=Música y video locales con forma de onda y selector de salida\n'
                    f'Exec={executable} %F\nIcon=onda\nTerminal=false\n'
-                   'Categories=AudioVideo;Audio;Music;Player;\nStartupWMClass=Onda\n'
+                   'Categories=AudioVideo;Audio;Video;Music;Player;\nStartupWMClass=Onda\n'
                    f'MimeType={";".join(mime_types)};\n')
 subprocess.run(['desktop-file-validate', str(desktop)], check=True)
 refresh()
 if args.default and not args.no_default:
-    previous = json.loads(backup.read_text()) if backup.exists() else {}
-    for mime in mime_types:
-        if mime not in previous:
-            previous[mime] = query(mime)
     backup.write_text(json.dumps(previous, indent=2) + '\n')
     update_associations({mime: 'onda.desktop' for mime in mime_types})
     failed = [mime for mime in mime_types if query(mime) != 'onda.desktop']
     if failed:
         raise SystemExit('No se pudo verificar la asociación de: ' + ', '.join(failed))
-    print(f'Onda instalado y verificado como predeterminado para {len(mime_types)} tipos de audio.')
+    print(f'Onda instalado y verificado como predeterminado para {len(mime_types)} tipos de audio y video.')
 else:
-    print('Onda instalado. Para asociar audio: scripts/install.sh --no-build --default')
+    print('Onda instalado. Para asociar audio y video: scripts/install.sh --no-build --default')
 print(f'Ejecutable: {app / "Onda"}')

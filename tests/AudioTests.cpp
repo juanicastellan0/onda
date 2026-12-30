@@ -12,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 
 using namespace onda;
@@ -138,6 +139,126 @@ void playbackTests(const fs::path& directory, bool real) {
     require(audio.open(fixture.string(), false), "recover after bad file");
     require(waitFor([&] { audio.poll(); return audio.duration() > 3.9; }), "valid file recovers");
 }
+// Four seconds of sound with a picture that is red at first and blue after two seconds.
+void renderFilm(const fs::path& file, const std::string& encoder, const std::string& muxer) {
+    const std::string half = "num-buffers=50 ! video/x-raw,width=320,height=180,framerate=25/1 ! c.";
+    const std::string description = "concat name=c ! videoconvert ! " + encoder + " ! queue ! m. "
+        "videotestsrc pattern=red " + half + " videotestsrc pattern=blue " + half +
+        " audiotestsrc num-buffers=400 samplesperbuffer=480 ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc ! queue ! m. " +
+        muxer + " name=m ! filesink location=\"" + file.string() + "\"";
+    GError* error = nullptr;
+    auto* pipeline = gst_parse_launch(description.c_str(), &error);
+    require(!error && pipeline, "film pipeline: " + std::string(error ? error->message : "null"));
+    gst_element_set_state(pipeline, GST_STATE_PLAYING);
+    auto* bus = gst_element_get_bus(pipeline);
+    auto* message = gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    const bool ok = message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS;
+    if (message) gst_message_unref(message);
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    gst_object_unref(bus); gst_object_unref(pipeline);
+    require(ok, "film generation: " + file.string());
+}
+// Writes a quarter turn into the display matrix of the first MP4 track, as phones do.
+void turnFilm(const fs::path& file) {
+    std::fstream film(file, std::ios::in | std::ios::out | std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(film)), {});
+    using namespace std::string_literals;
+    const auto one = "\0\1\0\0"s, zero = "\0\0\0\0"s, minusOne = "\xff\xff\0\0"s, last = "\x40\0\0\0"s, height = "\0\xb4\0\0"s;
+    const auto matrix = bytes.find(one + zero + zero + zero + one + zero + zero + zero + last, bytes.find("tkhd"));
+    require(matrix != std::string::npos, "display matrix");
+    film.clear();
+    film.seekp(static_cast<std::streamoff>(matrix));
+    film << zero + one + zero + minusOne + zero + zero + height + zero + last;
+}
+void videoTests(const fs::path& directory) {
+    struct Seen { VideoSize size; int blue{}, red{}; };
+    Audio audio(true);
+    audio.setVolume(0);
+    Seen seen;
+    const auto look = [&] {
+        auto event = audio.poll();
+        require(event.error.empty(), event.error);
+        return audio.video().readFrame([&](const std::uint8_t* pixels, VideoSize size, int stride) {
+            const auto* middle = pixels + stride * (size.height / 2) + 3 * (size.width / 2);
+            seen = {size, middle[0], middle[2]};
+        });
+    };
+    const auto red = [&] { return seen.red > 150 && seen.blue < 90; };
+    const auto blue = [&] { return seen.blue > 150 && seen.red < 90; };
+    for (const auto& [name, encoder, muxer] : {std::tuple{"film.mp4", "x264enc speed-preset=ultrafast", "mp4mux"}, {"film.webm", "vp8enc deadline=1", "webmmux"}, {"film.mkv", "x264enc speed-preset=ultrafast", "matroskamux"}}) {
+        const auto film = directory / name;
+        renderFilm(film, encoder, muxer);
+        seen = {};
+        audio.video().setViewSize({640, 640});
+        require(audio.open(film.string(), false, true), std::string("open ") + name);
+        require(waitFor([&] { look(); return seen.size.width > 0 && audio.loaded(); }), std::string("paused first frame ") + name);
+        require(audio.video().videoSize() == VideoSize{320, 180} && seen.size == VideoSize{640, 360} && red(), std::string("scaled to the view ") + name);
+        require(audio.duration() > 3.8 && audio.duration() < 4.3, std::string("film duration ") + name);
+        audio.seek(1);
+        for (double target = 1; target <= 3; target += .1) audio.seek(target); // Dragging.
+        audio.seek(3);
+        require(std::abs(audio.position() - 3) < .01, "position follows the pointer while seeking");
+        require(waitFor([&] { look(); return blue() && std::abs(audio.video().frameTime() - 3) < .1; }), std::string("last seek wins ") + name);
+        require(!audio.playing(), "seeking a paused film keeps it paused");
+        audio.seek(.2);
+        require(waitFor([&] { look(); return red(); }), std::string("seek back ") + name);
+        audio.video().setViewSize({160, 160});
+        audio.refreshFrame();
+        require(waitFor([&] { look(); return seen.size == VideoSize{160, 90}; }), "paused frame follows the view size");
+        audio.play(true);
+        require(waitFor([&] { look(); return blue(); }, 6000), std::string("film plays ") + name);
+        require(std::abs(audio.video().frameTime() - audio.position()) < .25, "picture and sound together");
+        audio.seek(3.8);
+        bool ended = false;
+        require(waitFor([&] { ended = ended || audio.poll().ended; return ended; }, 4000), std::string("film ends ") + name);
+        std::string error;
+        require(decodeWaveform(film.string(), {}, error).seconds() > 3.8 && error.empty(), std::string("film waveform ") + name + error);
+        std::cout << "PASS film " << name << std::endl;
+    }
+    // Phones store upright video lying down plus a rotation.
+    const auto phone = directory / "phone.mp4";
+    {
+        const auto mute = directory / "mute.mp4";
+        GstElement* render = gst_parse_launch(("videotestsrc num-buffers=50 ! x264enc speed-preset=ultrafast ! mp4mux ! filesink location=" + mute.string()).c_str(), nullptr);
+        gst_element_set_state(render, GST_STATE_PLAYING);
+        GstBus* bus = gst_element_get_bus(render);
+        if (GstMessage* done = gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR))) gst_message_unref(done);
+        gst_object_unref(bus);
+        gst_element_set_state(render, GST_STATE_NULL);
+        gst_object_unref(render);
+        std::string error;
+        const auto start = std::chrono::steady_clock::now();
+        require(decodeWaveform(mute.string(), {}, error).points.empty() && !error.empty(), "film without sound has no waveform");
+        require(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "a film without sound is noticed at once");
+    }
+    renderFilm(phone, "x264enc speed-preset=ultrafast", "mp4mux");
+    turnFilm(phone);
+    seen = {};
+    audio.video().setViewSize({640, 640});
+    audio.open(phone.string(), false, true);
+    require(waitFor([&] { look(); return seen.size == VideoSize{360, 640}; }) && audio.video().videoSize() == VideoSize{180, 320}, "rotated video stands upright");
+    // Subtitles beside the film are found, and can be turned off.
+    {
+        std::ofstream subtitles(directory / "phone.es.srt");
+        for (int i = 0; i < 4; ++i) subtitles << i + 1 << "\n00:00:0" << i << ",000 --> 00:00:0" << i << ",900\nPrimera línea de diálogo\n\n";
+    }
+    audio.open(phone.string(), false, true);
+    require(waitFor([&] { look(); return audio.loaded() && audio.subtitleTracks().size() == 1 && audio.subtitleTrack() == 0; }), "subtitle file");
+    require(waitFor([&] { audio.poll(); return audio.subtitle() == "Primera línea de diálogo"; }), "subtitle text at the start");
+    audio.seek(1.95); // Between two lines.
+    require(waitFor([&] { audio.poll(); return std::abs(audio.video().frameTime() - 1.95) < .05; }) && audio.subtitle().empty(), "no text between subtitles");
+    audio.seek(2.5);
+    require(waitFor([&] { audio.poll(); return !audio.subtitle().empty(); }), "subtitle after a seek");
+    audio.setSubtitleTrack(-1);
+    require(audio.subtitleTrack() == -1 && audio.subtitle().empty(), "subtitles off");
+    audio.setSubtitleTrack(0);
+    require(audio.subtitleTrack() == 0 && !audio.subtitle().empty(), "subtitles on again");
+    audio.setSubtitleTrack(-1);
+    require(Subtitles::plainText("<i>Tom &amp; Ana</i> &lt;3<br/>R&B") == "Tom & Ana <3\nR&B", "subtitle markup");
+    // Sound files never open the picture path.
+    audio.open((directory / "format.mp3").string(), false);
+    require(waitFor([&] { audio.poll(); return audio.loaded(); }) && audio.video().videoSize() == VideoSize{}, "music has no picture");
+}
 void decodeTests(const fs::path& directory) {
     for (const auto& [extension, encoder] : {
         std::pair{"wav", "wavenc"}, {"flac", "flacenc"}, {"mp3", "lamemp3enc"},
@@ -229,8 +350,9 @@ int main(int argc, char** argv) {
         singleInstanceTests(directory);
         waveformTests(directory);
         decodeTests(directory);
+        videoTests(directory);
         playbackTests(directory, argc > 1 && std::string(argv[1]) == "--real-output");
-        std::cout << "PASS shuffle order, cache limit, single instance, waveform, cache, zoom, decoding, play/pause, seek, device switching, EOS, recovery\n";
+        std::cout << "PASS shuffle order, cache limit, single instance, waveform, cache, zoom, decoding, play/pause, seek, device switching, EOS, recovery, video\n";
         fs::remove_all(directory);
         return 0;
     } catch (const std::exception& e) {

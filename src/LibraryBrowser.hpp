@@ -27,7 +27,7 @@ public:
 private:
     // The list reads metadata on a background thread; navigation never scans recursively.
     juce::TimeSliceThread scanThread_{"Onda file browser"};
-    juce::WildcardFileFilter filter_{audioFilePatterns, "*", "Audio"};
+    juce::WildcardFileFilter filter_{mediaFilePatterns, "*", "Audio y video"};
     juce::DirectoryContentsList contents_{&filter_, scanThread_};
     juce::ListBox list_{"Archivos", this};
     IconButton up_{"Subir a la carpeta superior", Icon::up}, home_{"Volver al inicio del explorador", Icon::home};

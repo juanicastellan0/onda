@@ -1,8 +1,10 @@
 #pragma once
 #include "Audio.hpp"
 #include "IconButton.hpp"
+#include "IdleInhibitor.hpp"
 #include "LibraryBrowser.hpp"
 #include "PlayOrder.hpp"
+#include "VideoView.hpp"
 #include "WaveView.hpp"
 #include <mutex>
 #include <thread>
@@ -29,6 +31,12 @@ private:
     bool error_{};
     void timerCallback() override { stopTimer(); setVisible(false); }
 };
+// Solid background for controls that sit on top of a full-screen film.
+class Backdrop final : public juce::Component {
+public:
+    Backdrop() { setOpaque(true); }
+    void paint(juce::Graphics& g) override { g.fillAll(colours::bg); }
+};
 class Player final : public juce::Component, public juce::FileDragAndDropTarget,
                      private juce::Timer, private juce::ListBoxModel {
 public:
@@ -38,11 +46,13 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress&) override;
+    void mouseMove(const juce::MouseEvent&) override;
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray& paths, int, int) override;
     // Integration harness uses the actual GUI controls and captures their result.
     bool runSmokeStep(int step, const juce::File& fixture, const juce::File& screenshot);
     bool runBrowserSmokeStep(int step, const juce::File& root, const juce::File& screenshot);
+    bool runFilmSmokeStep(int step, const juce::File& film, const juce::File& screenshot);
 private:
     enum class Panel { none, library, queue };
     struct WaveResult {
@@ -53,6 +63,7 @@ private:
     };
     Look look_;
     Audio audio_;
+    VideoView video_{audio_.video()};
     WaveView wave_;
     LibraryBrowser browser_;
     IconButton libraryButton_{"Biblioteca", Icon::folder}, queueButton_{"Cola", Icon::queue};
@@ -60,6 +71,8 @@ private:
     IconButton zoomOut_{"Alejar", Icon::zoomOut}, zoomReset_{"Volver a 8 segundos", Icon::none}, zoomIn_{"Acercar", Icon::zoomIn};
     IconButton shuffle_{"Aleatorio", Icon::shuffle}, previous_{"Anterior", Icon::previous, 22}, play_{"Reproducir", Icon::play, 28};
     IconButton next_{"Siguiente", Icon::next, 22}, repeat_{"Repetir: no", Icon::repeat};
+    IconButton tracks_{u8"Audio y subtítulos", Icon::tracks}, view_{"Ver la onda", Icon::wave}, fullscreen_{"Pantalla completa", Icon::fullscreen};
+    Backdrop bar_;
     juce::ComboBox output_;
     juce::Slider volume_;
     juce::Label title_, artist_, position_, remaining_, volumeText_, queueTitle_;
@@ -79,6 +92,22 @@ private:
     Panel panel_{Panel::library};
     int current_{-1}, repeatMode_{};
     bool shuffleEnabled_{}, atEnd_{};
+    // A film shows its picture, or its waveform on request. In full screen the controls cover
+    // the picture and leave when the mouse rests.
+    bool film_{}, preferWave_{}, fullscreenOn_{}, controlsShown_{true}, followWindow_{true}, hasTracks_{};
+    int ticks_{};
+    juce::uint32 lastActivity_{}, refreshAt_{};
+    juce::Point<int> lastMouse_;
+    IdleInhibitor idle_;
+    bool showingFilm() const { return film_ && !preferWave_; }
+    bool theatre() const { return fullscreenOn_ && showingFilm(); }
+    void toggleFullscreen();
+    void preferWave(bool wave);
+    void showControls();
+    void updateFilm();
+    void showTracksMenu();
+    void setSubtitles(int index);
+    void changeVolume(double delta);
     void timerCallback() override;
     int getNumRows() override { return static_cast<int>(queue_.size()); }
     void paintListBoxItem(int, juce::Graphics&, int, int, bool) override;

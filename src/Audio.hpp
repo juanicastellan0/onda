@@ -1,5 +1,8 @@
 #pragma once
+#include "Subtitles.hpp"
+#include "VideoSink.hpp"
 #include <gst/gst.h>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -8,7 +11,9 @@ struct Output { std::string id, name; };
 struct PlaybackEvent {
     bool ended{}, outputsChanged{};
     std::string error, title, artist;
+    std::string missingDecoder; // Name of a format this system cannot decode.
 };
+struct Track { int index; std::string name; };
 
 // All methods run on the UI thread. GStreamer owns its streaming threads.
 class Audio {
@@ -17,7 +22,18 @@ public:
     ~Audio();
     Audio(const Audio&) = delete;
     Audio& operator=(const Audio&) = delete;
-    bool open(const std::string& path, bool autoplay);
+    // Music is opened without video so that cover art is not shown as a still film.
+    bool open(const std::string& path, bool autoplay, bool withVideo = false);
+    VideoSink& video() { return video_; }
+    bool loaded() const { return loaded_; } // The streams of the current file are known.
+    void refreshFrame(); // Render the paused frame again, after the view changed size.
+    std::vector<Track> audioTracks() const { return tracks("n-audio", "get-audio-tags"); }
+    std::vector<Track> subtitleTracks() const { return tracks("n-text", "get-text-tags"); }
+    int audioTrack() const;
+    int subtitleTrack() const; // -1 when subtitles are off.
+    void setAudioTrack(int index);
+    void setSubtitleTrack(int index);
+    std::string subtitle() const { return subtitlesShown_ ? subtitles_.at(position()) : std::string(); }
     void close();
     bool isOpen() const { return !path_.empty(); }
     void play(bool enabled);
@@ -32,6 +48,8 @@ public:
     bool playing() const { return playing_; }
     PlaybackEvent poll();
 private:
+    VideoSink video_;
+    Subtitles subtitles_;
     GstElement* player_{};
     GstElement* sink_{}; // owned ref, independent of playbin
     GstBus* bus_{};
@@ -40,8 +58,14 @@ private:
     std::vector<GstDevice*> devices_;
     std::vector<Output> outputs_;
     std::string path_, outputId_;
-    bool playing_{}, silent_{};
+    bool playing_{}, silent_{}, withVideo_{}, loaded_{}, subtitlesShown_{true};
+    std::string missingVideo_, missingAudio_;
     double pendingSeek_{-1};
+    // Exact seeks in video are slow: while one runs, only the latest request waits.
+    double seekTarget_{-1}, queuedSeek_{-1};
+    std::chrono::steady_clock::time_point seekStarted_;
+    bool seekNow(double seconds);
+    std::vector<Track> tracks(const char* count, const char* tagSignal) const;
     void refreshOutputs();
     GstElement* makeSink(const std::string& id) const;
 };

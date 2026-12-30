@@ -111,7 +111,7 @@ juce::String LibraryBrowser::emptyMessage() const {
     if (!folder_.isDirectory()) return u8"No existe esta carpeta.\nCreala o volvé a neobox.";
     if (!folder_.hasReadAccess()) return u8"No se puede leer esta carpeta.";
     if (loading()) return u8"Leyendo carpeta…";
-    return u8"No hay archivos de audio\nen esta carpeta.";
+    return u8"No hay audio ni video\nen esta carpeta.";
 }
 void LibraryBrowser::updateEmptyMessage() {
     empty_.setText(emptyMessage(), juce::dontSendNotification);
@@ -139,6 +139,8 @@ void LibraryBrowser::paintListBoxItem(int row, juce::Graphics& g, int width, int
         g.setColour(colours::blue);
         g.fillRoundedRectangle(9, 16, 24, 18, 3);
         g.fillRoundedRectangle(9, 12, 13, 9, 2);
+    } else if (isVideoFile(fileAt(row))) {
+        drawIcon(g, Icon::film, {10, 14, 21, 21}, colours::green);
     } else {
         g.setColour(colours::green);
         for (int i = 0; i < 5; ++i) {

@@ -1,14 +1,33 @@
 #include "Audio.hpp"
+#include <gst/tag/tag.h>
 #include <algorithm>
+#include <filesystem>
 #include <stdexcept>
 
 namespace onda {
+namespace {
+enum PlayFlags : unsigned { videoFlag = 1, audioFlag = 2, textFlag = 4, softVolumeFlag = 16, deinterlaceFlag = 0x200 };
+// Subtitles next to the film: "film.srt", or any "film.*.srt" such as "film.es.srt".
+std::string subtitleFile(const std::filesystem::path& film) {
+    std::error_code ec;
+    const auto stem = film.stem().string();
+    std::string found;
+    for (std::filesystem::directory_iterator it(film.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+        const auto extension = it->path().extension().string(), name = it->path().stem().string();
+        if (extension != ".srt" && extension != ".SRT" && extension != ".ssa" && extension != ".ass" && extension != ".vtt") continue;
+        if (name == stem) return it->path().string();
+        if (name.starts_with(stem + ".") && (found.empty() || it->path().string() < found)) found = it->path().string();
+    }
+    return found;
+}
+}
 Audio::Audio(bool silent) : silent_(silent) {
     gst_init(nullptr, nullptr);
     player_ = gst_element_factory_make("playbin", "onda-player");
     if (!player_) throw std::runtime_error("Falta GStreamer playbin");
     gst_object_ref_sink(player_);
-    g_object_set(player_, "flags", 18u, "volume", 0.7, nullptr); // audio + soft volume
+    VideoSink::catchUp(player_);
+    g_object_set(player_, "flags", audioFlag | softVolumeFlag, "volume", 0.7, "video-sink", video_.element(), "text-sink", subtitles_.element(), nullptr);
     sink_ = makeSink("");
     if (!sink_) { gst_object_unref(player_); throw std::runtime_error("Falta GStreamer pulsesink"); }
     gst_object_ref_sink(sink_);
@@ -60,9 +79,18 @@ void Audio::refreshOutputs() {
     g_list_free(list);
 }
 std::vector<Output> Audio::outputs() const { return outputs_; }
-bool Audio::open(const std::string& path, bool autoplay) {
+bool Audio::open(const std::string& path, bool autoplay, bool withVideo) {
     gst_element_set_state(player_, GST_STATE_NULL);
-    pendingSeek_ = -1;
+    gst_bus_set_flushing(bus_, TRUE); // Nothing left over from the previous file.
+    gst_bus_set_flushing(bus_, FALSE);
+    video_.reset();
+    subtitles_.clear();
+    withVideo_ = withVideo;
+    subtitlesShown_ = true;
+    missingVideo_.clear();
+    missingAudio_.clear();
+    loaded_ = false;
+    pendingSeek_ = seekTarget_ = queuedSeek_ = -1;
     path_ = path;
     GError* error = nullptr;
     gchar* uri = gst_filename_to_uri(path.c_str(), &error);
@@ -71,7 +99,11 @@ bool Audio::open(const std::string& path, bool autoplay) {
         playing_ = false;
         return false;
     }
-    g_object_set(player_, "uri", uri, nullptr);
+    const auto subtitles = withVideo ? subtitleFile(path) : std::string();
+    gchar* subtitleUri = subtitles.empty() ? nullptr : gst_filename_to_uri(subtitles.c_str(), nullptr);
+    g_object_set(player_, "uri", uri, "suburi", subtitleUri,
+        "flags", audioFlag | softVolumeFlag | (withVideo ? videoFlag | textFlag | deinterlaceFlag : 0u), nullptr);
+    g_free(subtitleUri);
     g_free(uri);
     playing_ = autoplay;
     if (gst_element_set_state(player_, autoplay ? GST_STATE_PLAYING : GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE) {
@@ -82,9 +114,10 @@ bool Audio::open(const std::string& path, bool autoplay) {
 }
 void Audio::close() {
     gst_element_set_state(player_, GST_STATE_NULL);
+    video_.reset();
     path_.clear();
-    playing_ = false;
-    pendingSeek_ = -1;
+    playing_ = loaded_ = false;
+    pendingSeek_ = seekTarget_ = queuedSeek_ = -1;
 }
 void Audio::play(bool enabled) {
     if (path_.empty()) return;
@@ -92,6 +125,18 @@ void Audio::play(bool enabled) {
     gst_element_set_state(player_, enabled ? GST_STATE_PLAYING : GST_STATE_PAUSED);
 }
 bool Audio::seek(double seconds) {
+    if (!withVideo_) return seekNow(seconds);
+    if (seekTarget_ >= 0 && std::chrono::steady_clock::now() - seekStarted_ < std::chrono::seconds(3)) {
+        queuedSeek_ = std::max(0.0, seconds);
+        return true;
+    }
+    if (!seekNow(seconds)) return false;
+    seekTarget_ = std::max(0.0, seconds);
+    seekStarted_ = std::chrono::steady_clock::now();
+    return true;
+}
+void Audio::refreshFrame() { if (!playing_ && loaded_ && withVideo_ && seekTarget_ < 0) seek(position()); }
+bool Audio::seekNow(double seconds) {
     const double length = duration();
     seconds = std::max(0.0, seconds);
     if (length > 0) seconds = std::min(seconds, std::max(0.0, length - 0.001)); // Unknown while loading.
@@ -127,7 +172,53 @@ std::string Audio::currentDevice() const {
     g_free(device);
     return result;
 }
+int Audio::audioTrack() const {
+    int current = -1;
+    g_object_get(player_, "current-audio", &current, nullptr);
+    return current;
+}
+int Audio::subtitleTrack() const {
+    int current = -1;
+    g_object_get(player_, "current-text", &current, nullptr);
+    return subtitlesShown_ ? current : -1;
+}
+void Audio::setAudioTrack(int index) { g_object_set(player_, "current-audio", index, nullptr); }
+void Audio::setSubtitleTrack(int index) {
+    subtitlesShown_ = index >= 0;
+    int current = -1;
+    g_object_get(player_, "current-text", &current, nullptr);
+    if (index < 0 || index == current) return;
+    subtitles_.clear();
+    g_object_set(player_, "current-text", index, nullptr);
+}
+std::vector<Track> Audio::tracks(const char* count, const char* tagSignal) const {
+    int total = 0;
+    g_object_get(player_, count, &total, nullptr);
+    std::vector<Track> result;
+    for (int i = 0; i < total; ++i) {
+        GstTagList* tags = nullptr;
+        g_signal_emit_by_name(player_, tagSignal, i, &tags);
+        std::string name;
+        if (tags) {
+            gchar* value = nullptr;
+            if (gst_tag_list_get_string(tags, GST_TAG_LANGUAGE_CODE, &value)) {
+                const char* language = gst_tag_get_language_name(value);
+                name = language ? language : value;
+                g_free(value);
+            }
+            if (gst_tag_list_get_string(tags, GST_TAG_TITLE, &value)) {
+                if (*value) name += name.empty() ? value : std::string(" (") + value + ")";
+                g_free(value);
+            }
+            gst_tag_list_unref(tags);
+        }
+        result.push_back({i, name.empty() ? "Pista " + std::to_string(i + 1) : name});
+    }
+    return result;
+}
 double Audio::position() const {
+    if (queuedSeek_ >= 0) return queuedSeek_;
+    if (seekTarget_ >= 0) return seekTarget_;
     gint64 value = 0;
     return gst_element_query_position(player_, GST_FORMAT_TIME, &value) ? std::max(0.0, static_cast<double>(value) / GST_SECOND) : 0;
 }
@@ -155,9 +246,10 @@ PlaybackEvent Audio::poll() {
             GError* error = nullptr;
             gst_message_parse_error(message, &error, nullptr);
             event.error = error ? error->message : "No se pudo reproducir este archivo";
+            event.missingDecoder = missingVideo_.empty() ? missingAudio_ : missingVideo_;
             if (error) g_error_free(error);
             playing_ = false;
-            pendingSeek_ = -1;
+            pendingSeek_ = seekTarget_ = queuedSeek_ = -1;
             gst_element_set_state(player_, GST_STATE_NULL);
             break;
         }
@@ -167,7 +259,30 @@ PlaybackEvent Audio::poll() {
             gst_element_set_state(player_, GST_STATE_PAUSED);
             event.ended = true;
             break;
+        case GST_MESSAGE_ELEMENT: {
+            // Phones add data and spatial sound tracks; what matters is reported once loaded.
+            const auto* detail = gst_message_get_structure(message);
+            if (!detail || !gst_structure_has_name(detail, "missing-plugin")) break;
+            const GstCaps* caps = nullptr;
+            if (const GValue* value = gst_structure_get_value(detail, "detail"); value && GST_VALUE_HOLDS_CAPS(value)) caps = gst_value_get_caps(value);
+            const std::string format = caps && gst_caps_get_size(caps) > 0 ? gst_structure_get_name(gst_caps_get_structure(caps, 0)) : "";
+            const char* name = gst_structure_get_string(detail, "name");
+            if (format.starts_with("video/")) missingVideo_ = name ? name : format;
+            if (format.starts_with("audio/")) missingAudio_ = name ? name : format;
+            break;
+        }
         case GST_MESSAGE_ASYNC_DONE:
+            if (!loaded_) {
+                loaded_ = true;
+                if (withVideo_ && video_.videoSize().width == 0) event.missingDecoder = missingVideo_;
+                if (event.missingDecoder.empty() && audioTracks().empty()) event.missingDecoder = missingAudio_;
+            }
+            seekTarget_ = -1;
+            if (queuedSeek_ >= 0) {
+                const double target = queuedSeek_;
+                queuedSeek_ = -1;
+                seek(target);
+            }
             if (pendingSeek_ >= 0) {
                 const double target = pendingSeek_;
                 pendingSeek_ = -1;

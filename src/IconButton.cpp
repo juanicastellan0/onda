@@ -23,6 +23,11 @@ Drawing drawing(Icon icon) {
     case Icon::repeatOne: return {"M3 9V7.5a2 2 0 0 1 2-2h11.5M14 3l2.5 2.5L14 8M17 11v1.5a2 2 0 0 1-2 2H3.5M6 12l-2.5 2.5L6 17", false};
     case Icon::zoomIn: return {"M10 5v10M5 10h10", false};
     case Icon::zoomOut: return {"M5 10h10", false};
+    case Icon::film: return {"M3 4.5h14v11H3zM6.5 4.5v11M13.5 4.5v11M3 8.2h3.5M3 11.8h3.5M13.5 8.2H17M13.5 11.8H17", false};
+    case Icon::wave: return {"M3 9v2M6.5 6v8M10 3v14M13.5 6v8M17 9v2", false};
+    case Icon::tracks: return {"M3 4h14v10H9.5l-3.5 3v-3H3zM6 7.5h8M6 10.500h5", false};
+    case Icon::fullscreen: return {"M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4", false};
+    case Icon::leaveFullscreen: return {"M7 3v4H3M17 7h-4V3M13 17v-4h4M3 13h4v4", false};
     case Icon::none: break;
     }
     return {"", false};

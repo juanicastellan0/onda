@@ -13,9 +13,9 @@ with tempfile.TemporaryDirectory(prefix='onda-install-test-') as temporary:
     (data / 'applications').mkdir(parents=True)
     config.mkdir()
     (data / 'applications/before.desktop').write_text(
-        '[Desktop Entry]\nType=Application\nName=Before\nExec=/usr/bin/true %F\nMimeType=audio/mpeg;\n')
+        '[Desktop Entry]\nType=Application\nName=Before\nExec=/usr/bin/true %F\nMimeType=audio/mpeg;video/mp4;video/webm;\n')
     mimeapps = config / 'mimeapps.list'
-    mimeapps.write_text('[Default Applications]\naudio/mpeg=before.desktop;\n')
+    mimeapps.write_text('[Default Applications]\naudio/mpeg=before.desktop;\nvideo/mp4=before.desktop;\nvideo/vnd.mpegurl=before.desktop;\n')
     env = dict(os.environ, XDG_DATA_HOME=str(data), XDG_CONFIG_HOME=str(config), ONDA_BIN_DIR=str(root / 'bin'))
 
     def run(*args):
@@ -36,12 +36,17 @@ with tempfile.TemporaryDirectory(prefix='onda-install-test-') as temporary:
     register('--no-default')
     assert current('audio/mpeg') == 'before.desktop', 'normal install changed defaults'
     register('--default')
-    for mime in ('audio/mpeg', 'audio/flac', 'audio/mp4', 'audio/ogg', 'audio/vnd.wave'):
+    for mime in ('audio/mpeg', 'audio/flac', 'audio/mp4', 'audio/ogg', 'audio/vnd.wave', 'video/mp4', 'video/x-matroska',
+                 'video/webm', 'video/quicktime', 'video/vnd.avi', 'application/x-matroska'):
         assert current(mime) == 'onda.desktop', mime
+    assert current('video/vnd.mpegurl') == 'before.desktop', 'playlists are not films'
     assert (root / 'bin/onda').is_symlink()
     register('--uninstall')
-    assert current('audio/mpeg') == 'before.desktop', 'uninstall failed to restore previous player'
+    for mime in ('audio/mpeg', 'video/mp4'):
+        assert current(mime) == 'before.desktop', 'uninstall failed to restore previous player'
     assert not (data / 'applications/onda.desktop').exists()
+    # Without an explicit choice before, the desktop must go back to its own.
+    assert current('video/webm') == 'before.desktop' and 'onda.desktop' not in mimeapps.read_text()
     register('--default')
     ini = configparser.ConfigParser(interpolation=None)
     ini.optionxform = str

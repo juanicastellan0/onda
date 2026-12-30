@@ -26,6 +26,8 @@ public:
         setVisible(true);
     }
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+    // The desktop gives focus to the window; without this, keys do nothing until the first click.
+    void focusGained(FocusChangeType) override { if (auto* content = getContentComponent()) content->grabKeyboardFocus(); }
     Player& player() { return *static_cast<Player*>(getContentComponent()); }
 };
 class Application final : public juce::JUCEApplication, private juce::Timer {
@@ -37,7 +39,7 @@ public:
     void initialise(const juce::String&) override {
         const auto args = getCommandLineParameterArray();
         if (args.contains("--help")) {
-            std::cout << "Onda — reproductor local\nUso: onda [archivo de audio ...]\n";
+            std::cout << "Onda — reproductor local\nUso: onda [archivo de audio o video ...]\n";
             quit(); return;
         }
 #if ONDA_GUI_TESTS
@@ -47,16 +49,18 @@ public:
             quit(); return;
         }
 #endif
-        const bool smokeTest = args.size() == 3 && (args[0] == "--smoke-test" || args[0] == "--browser-smoke-test");
+        const bool smokeTest = args.size() == 3 && (args[0] == "--smoke-test" || args[0] == "--browser-smoke-test" || args[0] == "--film-smoke-test");
         const auto paths = filePaths(args);
         if (!smokeTest && !claimInstance(paths)) { quit(); return; }
         try { window_ = std::make_unique<Window>(); }
         catch (const std::exception& e) { std::cerr << e.what() << std::endl; setApplicationReturnValue(1); quit(); return; }
         if (smokeTest) {
-            browserSmoke_ = args[0] == "--browser-smoke-test";
+            browserSmoke_ = args[0] != "--smoke-test";
+            filmSmoke_ = args[0] == "--film-smoke-test";
             smokeFile_ = juce::File(args[1]);
             screenshot_ = juce::File(args[2]);
-            smokePassed_ = browserSmoke_ ? window_->player().runBrowserSmokeStep(0, smokeFile_, screenshot_)
+            smokePassed_ = filmSmoke_ ? window_->player().runFilmSmokeStep(0, smokeFile_, screenshot_)
+                : browserSmoke_ ? window_->player().runBrowserSmokeStep(0, smokeFile_, screenshot_)
                                        : window_->player().runSmokeStep(0, smokeFile_, screenshot_);
             startTimer(browserSmoke_ ? 1000 : 1800);
         } else window_->player().openPaths(paths);
@@ -68,7 +72,7 @@ private:
     std::unique_ptr<SingleInstance> instance_;
     juce::File smokeFile_, screenshot_;
     int smokeStep_{};
-    bool browserSmoke_{}, smokePassed_{true};
+    bool browserSmoke_{}, filmSmoke_{}, smokePassed_{true};
     // False when another window took the files, or when it could not be reached.
     bool claimInstance(const juce::StringArray& paths) {
         SingleInstance::Paths files;
@@ -95,11 +99,13 @@ private:
     }
     void timerCallback() override {
         if (browserSmoke_) {
-            const bool passed = window_->player().runBrowserSmokeStep(++smokeStep_, smokeFile_, screenshot_);
+            ++smokeStep_;
+            const bool passed = filmSmoke_ ? window_->player().runFilmSmokeStep(smokeStep_, smokeFile_, screenshot_)
+                                           : window_->player().runBrowserSmokeStep(smokeStep_, smokeFile_, screenshot_);
             smokePassed_ = smokePassed_ && passed;
-            std::cout << "Browser step " << smokeStep_ << ": " << (passed ? "PASS" : "FAIL") << std::endl;
-            if (smokeStep_ >= 6) {
-                std::cout << "GUI browser: " << (smokePassed_ ? "PASS" : "FAIL") << std::endl;
+            std::cout << (filmSmoke_ ? "Film step " : "Browser step ") << smokeStep_ << ": " << (passed ? "PASS" : "FAIL") << std::endl;
+            if (smokeStep_ >= (filmSmoke_ ? 4 : 6)) {
+                std::cout << (filmSmoke_ ? "GUI film: " : "GUI browser: ") << (smokePassed_ ? "PASS" : "FAIL") << std::endl;
                 setApplicationReturnValue(smokePassed_ ? 0 : 1);
                 stopTimer(); quit();
             }

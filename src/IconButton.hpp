@@ -2,7 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace onda {
-enum class Icon { none, folder, queue, add, remove, up, home, refresh, shuffle, previous, play, pause, next, repeat, repeatOne, zoomIn, zoomOut };
+enum class Icon { none, folder, queue, add, remove, up, home, refresh, shuffle, previous, play, pause, next, repeat, repeatOne, zoomIn, zoomOut, film, wave, tracks, fullscreen, leaveFullscreen };
 void drawIcon(juce::Graphics&, Icon, juce::Rectangle<float> area, juce::Colour);
 
 // Icon with an optional label. The name is what screen readers announce.

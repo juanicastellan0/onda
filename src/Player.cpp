@@ -1,10 +1,11 @@
 #include "Player.hpp"
+#include "Fullscreen.hpp"
 #include <algorithm>
 #include <iostream>
 
 namespace onda {
 namespace {
-const auto& extensions = audioFilePatterns;
+const auto& extensions = mediaFilePatterns;
 void labelStyle(juce::Label& label, float size, juce::Colour colour, bool bold = false) {
     label.setFont(juce::FontOptions(size, bold ? juce::Font::bold : juce::Font::plain));
     label.setColour(juce::Label::textColourId, colour);
@@ -46,13 +47,16 @@ Player::Player() {
     look_.setColour(juce::Slider::backgroundColourId, colours::line);
     setLookAndFeel(&look_);
     setWantsKeyboardFocus(true);
-    for (auto* button : {&libraryButton_, &queueButton_, &open_, &folder_, &clear_, &zoomOut_, &zoomReset_, &zoomIn_, &shuffle_, &previous_, &play_, &next_, &repeat_}) addAndMakeVisible(button);
+    addChildComponent(video_);
+    addAndMakeVisible(wave_);
+    addChildComponent(bar_);
+    for (auto* button : {&libraryButton_, &queueButton_, &open_, &folder_, &clear_, &zoomOut_, &zoomReset_, &zoomIn_, &shuffle_, &previous_, &play_, &next_, &repeat_, &tracks_, &view_, &fullscreen_}) addAndMakeVisible(button);
     for (auto* label : {&title_, &artist_, &position_, &remaining_, &volumeText_, &queueTitle_}) {
         addAndMakeVisible(label);
         label->setBorderSize({0, 0, 0, 0});
         label->setMinimumHorizontalScale(1);
     }
-    for (juce::Component* c : std::initializer_list<juce::Component*>{&wave_, &output_, &volume_, &queueList_, &browser_}) addAndMakeVisible(c);
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&output_, &volume_, &queueList_, &browser_}) addAndMakeVisible(c);
     addChildComponent(notice_);
     libraryButton_.setFillWhenOn(true);
     queueButton_.setFillWhenOn(true);
@@ -82,6 +86,13 @@ Player::Player() {
     queueList_.setOutlineThickness(0);
     open_.onClick = [this] { choose(false); };
     folder_.onClick = [this] { choose(true); };
+    tracks_.onClick = [this] { showTracksMenu(); };
+    view_.onClick = [this] { preferWave(!preferWave_); };
+    fullscreen_.onClick = [this] { toggleFullscreen(); };
+    video_.onDoubleClick = [this] { toggleFullscreen(); };
+    video_.onWheel = [this](float delta) { changeVolume(delta > 0 ? 5 : -5); };
+    video_.onResizedPicture = [this] { refreshAt_ = juce::Time::getMillisecondCounter() + 150; };
+    addMouseListener(this, true);
     clear_.setLabel("Vaciar");
     clear_.onClick = [this] { clearQueue(); };
     previous_.onClick = [this] { advance(-1); };
@@ -133,6 +144,8 @@ Player::Player() {
     zoomOut_.setTooltip("Alejar la onda (- o rueda del mouse)");
     zoomReset_.setTooltip(u8"Volver a 8 segundos · 0: ver la canción completa");
     volume_.setTooltip("Volumen");
+    tracks_.setTooltip(u8"Audio y subtítulos (S: cambiar subtítulos)");
+    fullscreen_.setTooltip("Pantalla completa (F o doble clic)");
     output_.setTooltip("Escuchar en: parlantes, auriculares, USB, HDMI o Bluetooth");
     output_.setTitle("Escuchar en");
     configFile_ = xdgFolder("XDG_CONFIG_HOME", ".config").getChildFile("onda/settings.json");
@@ -147,6 +160,7 @@ Player::Player() {
 }
 Player::~Player() {
     stopTimer();
+    audio_.close(); // Its threads deliver frames to the video view.
     stopWave();
     saveSettings();
     setLookAndFeel(nullptr);
@@ -154,27 +168,47 @@ Player::~Player() {
 void Player::paint(juce::Graphics& g) {
     g.fillAll(colours::bg);
     g.setColour(colours::panel);
-    if (panel_ != Panel::none) g.fillRect(0, headerHeight, panelWidth, wave_.getHeight());
-    g.fillRoundedRectangle(zoomOut_.getBounds().getUnion(zoomIn_.getBounds()).toFloat(), 8);
+    if (panel_ != Panel::none) g.fillRect(0, headerHeight, panelWidth, getHeight() - headerHeight - (wide() ? 96 : 80));
+    if (zoomIn_.isVisible()) g.fillRoundedRectangle(zoomOut_.getBounds().getUnion(zoomIn_.getBounds()).toFloat(), 8);
 }
 void Player::resized() {
     const int w = getWidth(), h = getHeight(), margin = wide() ? 24 : 16, bar = wide() ? 96 : 80, control = 44;
+    const bool film = showingFilm(), full = theatre(), controls = !full || controlsShown_;
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&libraryButton_, &queueButton_, &open_, &title_, &artist_}) c->setVisible(!full);
+    for (auto* button : {&zoomOut_, &zoomReset_, &zoomIn_}) button->setVisible(!film);
+    tracks_.setVisible(film_ && hasTracks_ && !full);
+    view_.setVisible(film_ && !full);
+    browser_.setVisible(!full && panel_ == Panel::library);
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&queueList_, &queueTitle_, &clear_, &folder_}) c->setVisible(!full && panel_ == Panel::queue);
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&wave_, &shuffle_, &previous_, &play_, &next_, &repeat_, &position_, &remaining_, &output_, &volume_}) c->setVisible(controls);
+    video_.setVisible(film);
+    fullscreen_.setVisible(film_ && controls);
+    bar_.setVisible(full && controls);
+    wave_.setStripOnly(film);
+
     libraryButton_.setLabel(wide() ? "Biblioteca" : "");
     open_.setLabel(wide() ? "Abrir" : "");
     updateQueue();
     libraryButton_.setBounds(16, 10, wide() ? 124 : control, control);
     queueButton_.setBounds(libraryButton_.getRight() + 4, 10, wide() ? 124 : control, control);
     open_.setBounds(w - 16 - (wide() ? 88 : control), 10, wide() ? 88 : control, control);
-    zoomIn_.setBounds(open_.getX() - 8 - control, 10, control, control);
-    zoomReset_.setBounds(zoomIn_.getX() - 60, 10, 60, control);
-    zoomOut_.setBounds(zoomReset_.getX() - control, 10, control, control);
-    // Centred on the window, clear of whichever side is longer.
-    const int side = std::max(queueButton_.getRight(), w - zoomOut_.getX()) + 16;
-    title_.setBounds(side, 11, w - 2 * side, 22);
-    artist_.setBounds(side, 34, w - 2 * side, 18);
+    int left = open_.getX() - 8;
+    if (view_.isVisible()) { view_.setBounds(left - control, 10, control, control); left -= control + 4; }
+    if (tracks_.isVisible()) { tracks_.setBounds(left - control, 10, control, control); left -= control + 4; }
+    if (!film) {
+        zoomIn_.setBounds(left - control, 10, control, control);
+        zoomReset_.setBounds(zoomIn_.getX() - 60, 10, 60, control);
+        zoomOut_.setBounds(zoomReset_.getX() - control, 10, control, control);
+        left = zoomOut_.getX();
+    }
+    // Centred on the window while the text has room, otherwise between both groups of buttons.
+    const int from = queueButton_.getRight() + 16, to = left - 16, side = std::max(from, w - to);
+    const auto text = w - 2 * side >= 200 ? juce::Rectangle<int>(side, 0, w - 2 * side, 0) : juce::Rectangle<int>(from, 0, to - from, 0);
+    title_.setBounds(text.withY(11).withHeight(22));
+    artist_.setBounds(text.withY(34).withHeight(18));
 
     auto body = juce::Rectangle<int>(0, headerHeight, w, h - headerHeight - bar);
-    if (panel_ != Panel::none) {
+    if (panel_ != Panel::none && !full) {
         auto area = body.removeFromLeft(panelWidth).reduced(8);
         browser_.setBounds(area);
         auto top = area.removeFromTop(44);
@@ -183,8 +217,17 @@ void Player::resized() {
         queueTitle_.setBounds(top.withTrimmedLeft(8));
         queueList_.setBounds(area.withTrimmedTop(4));
     }
-    wave_.setBounds(body);
-    notice_.setBounds(body.reduced(16).removeFromTop(40));
+    const int strip = h < 560 ? 48 : 72;
+    if (full) {
+        video_.setBounds(getLocalBounds());
+        wave_.setBounds(0, h - bar - strip, w, strip);
+        bar_.setBounds(0, h - bar, w, bar);
+    } else if (film) {
+        wave_.setBounds(body.removeFromBottom(strip));
+        video_.setBounds(body);
+    } else wave_.setBounds(body);
+    video_.setBottomInset(full && controls ? bar + strip : 0);
+    notice_.setBounds((full ? getLocalBounds() : body).reduced(16).removeFromTop(40));
 
     const int middle = h - bar / 2, y = middle - control / 2;
     int x = (w - 272) / 2;
@@ -192,13 +235,96 @@ void Player::resized() {
     play_.setBounds(x, middle - 32, 64, 64);
     x += 72;
     for (auto* button : {&next_, &repeat_}) { button->setBounds(x, y, control, control); x += control + 8; }
-    int right = w - margin;
-    volumeText_.setVisible(wide());
-    if (wide()) { volumeText_.setBounds(right - 40, y, 40, control); right -= 48; }
-    const int volumeWidth = wide() ? 110 : 76, outputWidth = wide() ? 170 : 92;
+    // The right side shares whatever is left beside the transport buttons.
+    int right = w - margin, room = right - x - 8;
+    if (film_) { fullscreen_.setBounds(right - control + 8, y, control, control); right -= control; room -= control; }
+    volumeText_.setVisible(controls && room >= 300);
+    if (room >= 300) { volumeText_.setBounds(right - 40, y, 40, control); right -= 48; room -= 48; }
+    const int volumeWidth = room >= 240 ? 110 : 70, outputWidth = std::clamp(room - volumeWidth - 12, 60, 170);
     volume_.setBounds(right - volumeWidth, y, volumeWidth, control);
     output_.setBounds(volume_.getX() - 12 - outputWidth, middle - 18, outputWidth, 36);
     layoutTime();
+    repaint();
+}
+void Player::toggleFullscreen() {
+    auto* peer = getPeer();
+    if (!peer) return;
+    showControls();
+    setWindowFullscreen(peer->getNativeHandle(), !isWindowFullscreen(peer->getNativeHandle())); // resized() follows the desktop's answer.
+}
+void Player::preferWave(bool wave) {
+    preferWave_ = wave;
+    view_.setIcon(preferWave_ ? Icon::film : Icon::wave);
+    view_.setTitle(preferWave_ ? "Ver el video" : "Ver la onda");
+    view_.setTooltip(view_.getTitle() + " (V)");
+    resized();
+}
+void Player::showControls() {
+    lastActivity_ = juce::Time::getMillisecondCounter();
+    if (controlsShown_) return;
+    controlsShown_ = true;
+    video_.setMouseCursor(juce::MouseCursor::NormalCursor);
+    resized();
+}
+void Player::mouseMove(const juce::MouseEvent& e) {
+    // Hiding controls makes JUCE report a move at the same spot, which must not bring them back.
+    const auto position = e.getScreenPosition();
+    if (position == lastMouse_) return;
+    lastMouse_ = position;
+    showControls();
+}
+void Player::changeVolume(double delta) {
+    volume_.setValue(volume_.getValue() + delta, juce::sendNotificationSync);
+    notify("Volumen " + volumeText_.getText());
+}
+void Player::setSubtitles(int index) {
+    audio_.setSubtitleTrack(index);
+    juce::String name = u8"Sin subtítulos";
+    for (const auto& track : audio_.subtitleTracks()) if (track.index == index) name = juce::String(u8"Subtítulos: ") + juce::String::fromUTF8(track.name.c_str());
+    notify(name);
+}
+void Player::showTracksMenu() {
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&look_);
+    const auto sound = audio_.audioTracks(), text = audio_.subtitleTracks();
+    const juce::Component::SafePointer<Player> safe(this);
+    if (sound.size() > 1) {
+        menu.addSectionHeader("Audio");
+        for (const auto& track : sound)
+            menu.addItem(juce::String::fromUTF8(track.name.c_str()), true, track.index == audio_.audioTrack(), [safe, index = track.index] { if (safe) safe->audio_.setAudioTrack(index); });
+    }
+    if (!text.empty()) {
+        menu.addSectionHeader(u8"Subtítulos");
+        menu.addItem(u8"Sin subtítulos", true, audio_.subtitleTrack() < 0, [safe] { if (safe) safe->setSubtitles(-1); });
+        for (const auto& track : text)
+            menu.addItem(juce::String::fromUTF8(track.name.c_str()), true, track.index == audio_.subtitleTrack(), [safe, index = track.index] { if (safe) safe->setSubtitles(index); });
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(tracks_));
+}
+void Player::updateFilm() {
+    const auto now = juce::Time::getMillisecondCounter();
+    if (film_ && audio_.loaded() && audio_.video().videoSize().width == 0) { film_ = false; resized(); } // Sound only.
+    if (++ticks_ % 10 == 0) {
+        auto* peer = getPeer();
+        const bool full = followWindow_ ? peer && isWindowFullscreen(peer->getNativeHandle()) : fullscreenOn_;
+        const bool tracks = film_ && audio_.loaded() && (audio_.audioTracks().size() > 1 || !audio_.subtitleTracks().empty());
+        if (full != fullscreenOn_ || tracks != hasTracks_) {
+            fullscreenOn_ = full;
+            hasTracks_ = tracks;
+            fullscreen_.setIcon(full ? Icon::leaveFullscreen : Icon::fullscreen);
+            resized();
+        }
+    }
+    video_.setSubtitle(showingFilm() ? juce::String::fromUTF8(audio_.subtitle().c_str()) : juce::String());
+    if (refreshAt_ != 0 && now >= refreshAt_) { refreshAt_ = 0; audio_.refreshFrame(); }
+    if (!audio_.playing()) showControls();
+    const bool pointing = wave_.isMouseOverOrDragging() || bar_.getScreenBounds().contains(lastMouse_) || output_.isPopupActive();
+    if (theatre() && controlsShown_ && !pointing && now - lastActivity_ > 2500) {
+        controlsShown_ = false;
+        video_.setMouseCursor(juce::MouseCursor::NoCursor);
+        resized();
+    }
+    idle_.set(showingFilm() && audio_.playing());
 }
 void Player::layoutTime() {
     const int margin = wide() ? 24 : 16, middle = getHeight() - (wide() ? 96 : 80) / 2;
@@ -210,7 +336,7 @@ void Player::layoutTime() {
     remaining_.setBounds(position_.getRight() + 4, middle - 20, 72, 44);
 }
 void Player::choose(bool folder) {
-    chooser_ = std::make_unique<juce::FileChooser>(folder ? u8"Agregar carpeta de música" : u8"Abrir archivos de audio", lastFolder_, folder ? "" : extensions);
+    chooser_ = std::make_unique<juce::FileChooser>(folder ? "Agregar carpeta" : "Abrir archivos", lastFolder_, folder ? "" : extensions);
     auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems |
         (folder ? juce::FileBrowserComponent::canSelectDirectories : juce::FileBrowserComponent::canSelectFiles);
     const juce::Component::SafePointer<Player> safe(this);
@@ -234,7 +360,7 @@ void Player::addFiles(const juce::StringArray& paths, bool replace, bool autopla
             for (const auto& child : children) if (incoming.size() < 10000) incoming.push_back(child);
         } else if (file.existsAsFile()) incoming.push_back(file);
     }
-    if (incoming.empty()) { notify(u8"No se encontraron archivos de audio en esa selección", true); return; }
+    if (incoming.empty()) { notify(u8"No se encontró audio ni video en esa selección", true); return; }
     if (replace) { queue_.clear(); current_ = -1; order_.reset(-1); }
     const int first = static_cast<int>(queue_.size());
     for (const auto& file : incoming) {
@@ -261,13 +387,16 @@ void Player::load(int index, bool autoplay) {
     title_.setTooltip(file.getFullPathName());
     artistName_ = file.getParentDirectory().getFileName();
     showArtist();
+    film_ = file.existsAsFile() && !isAudioFile(file);
+    preferWave(false);
+    video_.clear();
     if (!file.existsAsFile()) {
         audio_.close();
         stopWave();
         wave_.setWave({});
         wave_.setStatus(u8"No se encuentra este archivo.\nSi está en un disco externo, conectalo y dale a reproducir.");
     } else {
-        if (!audio_.open(file.getFullPathName().toStdString(), autoplay)) notify("No se pudo abrir " + file.getFileName(), true);
+        if (!audio_.open(file.getFullPathName().toStdString(), autoplay, film_)) notify("No se pudo abrir " + file.getFileName(), true);
         startWave(file);
     }
     queueList_.selectRow(index);
@@ -288,6 +417,9 @@ void Player::clearQueue() {
     audio_.close();
     stopWave();
     queue_.clear(); current_ = -1; atEnd_ = false;
+    film_ = false;
+    video_.clear();
+    resized();
     order_.reset(-1);
     wave_.setWave({});
     wave_.setStatus(u8"Abrí un archivo o arrastrá tu música acá");
@@ -304,12 +436,13 @@ void Player::startWave(const juce::File& file) {
     wave_.setStatus(u8"Analizando forma de onda…");
     const auto key = file.getFullPathName() + ":" + juce::String(file.getSize()) + ":" + juce::String(file.getLastModificationTime().toMilliseconds());
     const auto cache = xdgFolder("XDG_CACHE_HOME", ".cache").getChildFile("onda/waveforms").getChildFile(juce::String::toHexString(key.hashCode64()) + ".owf");
-    worker_ = std::jthread([result = result_, file, cache](std::stop_token stop) {
+    worker_ = std::jthread([result = result_, file, cache, film = film_](std::stop_token stop) {
         auto data = std::make_shared<Waveform>();
         std::string error;
         if (!readCache(cache.getFullPathName().toStdString(), *data)) {
             *data = decodeWaveform(file.getFullPathName().toStdString(), stop, error);
-            if (!stop.stop_requested() && error.empty() && writeCache(cache.getFullPathName().toStdString(), *data))
+            // The sound of a long film would push dozens of songs out of the cache.
+            if (!stop.stop_requested() && error.empty() && !(film && data->seconds() > 1800) && writeCache(cache.getFullPathName().toStdString(), *data))
                 pruneCache(cache.getParentDirectory().getFullPathName().toStdString(), cacheLimit);
         }
         if (stop.stop_requested()) return;
@@ -364,20 +497,26 @@ void Player::timerCallback() {
         refreshOutputs();
         if (returned) notify(juce::String(u8"Volvió la salida: ") + output_.getText());
     }
-    if (!event.error.empty()) notify(juce::String::fromUTF8(event.error.c_str()), true);
-    if (!event.title.empty()) title_.setText(juce::String::fromUTF8(event.title.c_str()), juce::dontSendNotification);
-    if (!event.artist.empty()) { artistName_ = juce::String::fromUTF8(event.artist.c_str()); showArtist(); }
+    if (!event.missingDecoder.empty())
+        notify("Falta un decodificador: " + juce::String::fromUTF8(event.missingDecoder.c_str()) + juce::String(u8". Instalá gstreamer1.0-plugins-bad."), true);
+    else if (!event.error.empty()) notify(juce::String::fromUTF8(event.error.c_str()), true);
+    // In a film, tags also name single tracks ("Stereo"); its file name says more.
+    if (!event.title.empty() && !film_) title_.setText(juce::String::fromUTF8(event.title.c_str()), juce::dontSendNotification);
+    if (!event.artist.empty() && !film_) { artistName_ = juce::String::fromUTF8(event.artist.c_str()); showArtist(); }
     if (event.ended) advance(1, true);
     if (result_) {
         std::lock_guard lock(result_->mutex);
         if (result_->ready) {
-            if (result_->error.isNotEmpty()) wave_.setStatus("Forma de onda no disponible: " + result_->error);
+            if (result_->error.isNotEmpty() && film_) wave_.setStatus("Este video no tiene sonido para mostrar.");
+            else if (result_->error.isNotEmpty()) wave_.setStatus("Forma de onda no disponible: " + result_->error);
             else wave_.setWave(result_->wave);
             result_->ready = false;
         }
     }
     const double position = current_ >= 0 ? audio_.position() : 0;
     const double duration = current_ >= 0 ? audio_.duration() : 0;
+    updateFilm();
+    wave_.setDuration(duration, film_);
     wave_.setPosition(position, audio_.playing());
     const auto now = timeText(position);
     const bool resized = now.length() != position_.getText().length();
@@ -396,8 +535,6 @@ void Player::updateQueue() {
 }
 void Player::showPanel(Panel panel) {
     panel_ = panel;
-    browser_.setVisible(panel == Panel::library);
-    for (juce::Component* c : std::initializer_list<juce::Component*>{&queueList_, &queueTitle_, &clear_, &folder_}) c->setVisible(panel == Panel::queue);
     libraryButton_.setToggleState(panel == Panel::library, juce::dontSendNotification);
     queueButton_.setToggleState(panel == Panel::queue, juce::dontSendNotification);
     resized();
@@ -447,12 +584,25 @@ void Player::deleteKeyPressed(int row) {
     saveSettings();
 }
 bool Player::keyPressed(const juce::KeyPress& key) {
+    showControls();
+    const auto letter = key.getModifiers().isAnyModifierKeyDown() ? juce::juce_wchar() : key.getTextCharacter();
+    if (letter == 'f') { toggleFullscreen(); return true; }
+    if (letter == 'v' && film_) { preferWave(!preferWave_); return true; }
+    if (letter == 's' && film_) {
+        const int count = static_cast<int>(audio_.subtitleTracks().size()), next = audio_.subtitleTrack() + 1;
+        if (count > 0) setSubtitles(next < count ? next : -1);
+        else notify(u8"Este video no tiene subtítulos");
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::escapeKey && fullscreenOn_) { toggleFullscreen(); return true; }
+    if (key.getKeyCode() == juce::KeyPress::upKey) { changeVolume(5); return true; }
+    if (key.getKeyCode() == juce::KeyPress::downKey) { changeVolume(-5); return true; }
     if (key.getKeyCode() == juce::KeyPress::spaceKey) { togglePlay(); return true; }
     if (key.getKeyCode() == juce::KeyPress::leftKey) { seekTo(audio_.position() - 5); return true; }
     if (key.getKeyCode() == juce::KeyPress::rightKey) { seekTo(audio_.position() + 5); return true; }
     if (key.getModifiers().isCtrlDown() && (key.getKeyCode() == 'O' || key.getTextCharacter() == 'o')) { choose(false); return true; }
-    if (!key.getModifiers().isAnyModifierKeyDown() && key.getTextCharacter() == 'b') { libraryButton_.onClick(); return true; }
-    if (!key.getModifiers().isAnyModifierKeyDown() && key.getTextCharacter() == 'c') { queueButton_.onClick(); return true; }
+    if (letter == 'b') { libraryButton_.onClick(); return true; }
+    if (letter == 'c') { queueButton_.onClick(); return true; }
     if (key.getTextCharacter() == '+' || key.getTextCharacter() == '=') { wave_.zoom(1 / 1.7); return true; }
     if (key.getTextCharacter() == '-') { wave_.zoom(1.7); return true; }
     if (key.getTextCharacter() == '0') { wave_.fit(); return true; }
@@ -605,10 +755,68 @@ bool Player::runBrowserSmokeStep(int step, const juce::File& root, const juce::F
     capture("");
     return queueAccessible && waveAlone && sound && explorerRestored;
 }
+bool Player::runFilmSmokeStep(int step, const juce::File& film, const juce::File& screenshot) {
+    const auto capture = [&](const juce::String& suffix) {
+        tooltips_.hideTip();
+        juce::MemoryOutputStream bytes;
+        juce::PNGImageFormat().writeImageToStream(createComponentSnapshot(getLocalBounds()), bytes);
+        screenshot.getSiblingFile(screenshot.getFileNameWithoutExtension() + suffix + ".png").replaceWithData(bytes.getData(), bytes.getDataSize());
+    };
+    const auto everySize = [&] {
+        const auto size = getBounds();
+        bool sound = true;
+        for (int width = 720; width <= 1600; width += 40) {
+            for (const auto panel : {Panel::none, Panel::queue}) { setSize(width, 420 + (width - 720) / 2); showPanel(panel); sound = sound && layoutIsSound(); }
+        }
+        showPanel(Panel::none);
+        setBounds(size);
+        return sound;
+    };
+    if (step == 0) {
+        followWindow_ = false; // The test display has no window manager to grant full screen.
+        volume_.setValue(0, juce::sendNotificationSync);
+        openPaths({film.getFullPathName()});
+        showPanel(Panel::none);
+        return showingFilm() && video_.isVisible();
+    }
+    if (step == 1) {
+        const bool playing = title_.getText() == film.getFileNameWithoutExtension() && audio_.playing() && audio_.position() > .1 && video_.hasPicture() && hasTracks_;
+        const bool sized = audio_.video().videoSize().width > 0 && wave_.getY() == video_.getBottom();
+        audio_.play(false);
+        wave_.onSeek(2.5);
+        return playing && sized && everySize();
+    }
+    if (step == 2) {
+        const bool sought = std::abs(audio_.position() - 2.5) < .1 && std::abs(audio_.video().frameTime() - 2.5) < .1 && audio_.subtitle().size() > 0;
+        capture("");
+        view_.onClick();
+        const bool wave = !video_.isVisible() && wave_.getHeight() > 200 && zoomIn_.isVisible() && result_ && result_->wave && everySize();
+        capture("-wave");
+        view_.onClick();
+        fullscreenOn_ = true;
+        audio_.play(true);
+        lastActivity_ = juce::Time::getMillisecondCounter() - 5000;
+        resized();
+        return sought && wave && video_.isVisible() && video_.getBounds() == getLocalBounds();
+    }
+    if (step == 3) {
+        const bool hidden = !controlsShown_ && !play_.isVisible() && !bar_.isVisible();
+        capture("-theatre");
+        audio_.play(false);
+        return hidden;
+    }
+    const bool shown = controlsShown_ && play_.isVisible() && bar_.isVisible() && layoutIsSound();
+    capture("-theatre-controls");
+    fullscreenOn_ = false;
+    resized();
+    const bool restored = title_.isVisible() && layoutIsSound();
+    clearQueue();
+    return shown && restored && !video_.isVisible() && !fullscreen_.isVisible() && layoutIsSound();
+}
 // Every visible control fits in the window and none covers another.
 bool Player::layoutIsSound() const {
     std::vector<const juce::Component*> shown;
-    for (const auto* child : getChildren()) if (child->isVisible() && child != &notice_ && child != &tooltips_) shown.push_back(child);
+    for (const auto* child : getChildren()) if (child->isVisible() && child != &notice_ && child != &tooltips_ && child != &bar_ && !(theatre() && child == &video_)) shown.push_back(child);
     for (std::size_t i = 0; i < shown.size(); ++i) {
         const auto bounds = shown[i]->getBounds();
         if (bounds.isEmpty() || !getLocalBounds().contains(bounds)) { std::cout << "Outside window: " << shown[i]->getName() << " " << bounds.toString() << std::endl; return false; }

@@ -1,12 +1,12 @@
 # Onda
 
-Reproductor de música local para Linux, escrito en C++20. Interfaz nativa JUCE y
+Reproductor de música y video locales para Linux, escrito en C++20. Interfaz nativa JUCE y
 reproducción con GStreamer sobre PulseAudio/PipeWire.
 
 ## Uso
 
 Abrí **Onda** desde Aplicaciones, ejecutá `onda [archivos...]`, o hacé doble clic en
-un archivo de audio después de instalarlo como predeterminado.
+un archivo de audio o video después de instalarlo como predeterminado.
 
 - Abrir varios archivos, agregar carpetas y arrastrar archivos/carpetas a la ventana.
 - La onda ocupa toda la ventana. **Biblioteca** y **Cola** abren un panel a la
@@ -30,6 +30,15 @@ un archivo de audio después de instalarlo como predeterminado.
   izquierda avanza. Rueda para zoom hasta una ventana de 100 ms; Shift + rueda
   para buscar. La franja inferior permite navegar por toda la canción. El valor
   entre − y + indica los segundos visibles; un clic vuelve a 8.
+- **Video:** ocupa el lugar de la onda, y la franja inferior sirve para buscar. **V**
+  alterna entre el video y la onda de su sonido. **F** o doble clic activa la pantalla
+  completa, donde los controles se esconden al dejar quieto el mouse; Esc sale. La
+  rueda y ↑/↓ cambian el volumen, y la pantalla no se apaga mientras se reproduce.
+- **Subtítulos:** usa los incluidos en el video y los archivos `.srt`, `.ass`, `.ssa` o
+  `.vtt` con el mismo nombre (`peli.srt`, `peli.es.srt`). **S** los cambia o apaga; el
+  botón de pistas permite elegir también el idioma del audio.
+- Si el procesador no llega a decodificar un video muy pesado, saltea imágenes y
+  mantiene el sonido al día.
 - Elegir la salida en **Escuchar en**: sistema, parlantes, USB, HDMI o Bluetooth
   conectado, según los dispositivos que exponga el sistema. La posición y el
   estado de pausa se conservan al cambiar. Si una salida se desconecta, usa la
@@ -42,9 +51,10 @@ un archivo de audio después de instalarlo como predeterminado.
 
 Atajos: Espacio para reproducir/pausar; ←/→ para retroceder/avanzar 5 segundos;
 Ctrl+O para abrir; +/− para zoom; 0 para ver la canción completa; B para la
-biblioteca; C para la cola.
+biblioteca; C para la cola; F para pantalla completa; V para video u onda; S para subtítulos.
 
-WAV, MP3, FLAC, Ogg/Vorbis, Opus y M4A/AAC están cubiertos por las pruebas. Otros
+WAV, MP3, FLAC, Ogg/Vorbis, Opus, M4A/AAC y videos MP4, WebM y MKV (H.264, VP8) están
+cubiertos por las pruebas. MPEG-TS (`.ts`) y AV1 necesitan `gstreamer1.0-plugins-bad`. Otros
 formatos dependen de los decodificadores GStreamer instalados. Asociar todos los
 tipos MIME de audio del escritorio no implica que exista un decodificador para
 cada formato histórico o propietario. Las listas M3U/PLS y archivos auxiliares de
@@ -81,7 +91,7 @@ bash scripts/install.sh --uninstall
 
 La instalación copia el binario a `~/.local/share/onda/Onda`, crea el comando
 `~/.local/bin/onda`, un icono y una entrada en el menú. `--default` registra y
-verifica las asociaciones `audio/*` del escritorio y contenedores Ogg/FLAC.
+verifica las asociaciones `audio/*` y `video/*` del escritorio y sus contenedores.
 Antes guarda las aplicaciones predeterminadas anteriores en
 `~/.local/share/onda/previous-defaults.json` para poder restaurarlas.
 Sin `--default` instala la aplicación sin cambiar las asociaciones.
@@ -99,7 +109,7 @@ reproducción/pausa, búsqueda, cambio de salida conservando posición, fin de p
 y recuperación después de un archivo inválido. Usa una salida silenciosa.
 
 `bash scripts/check.sh` compila y ejecuta las pruebas del motor, de instalación,
-del explorador gráfico, de instancia única y de restauración de sesión (requiere Xvfb).
+del explorador gráfico, de instancia única, de restauración de sesión y de video (requiere Xvfb).
 La prueba del instalador usa directorios XDG temporales: comprueba asociaciones,
 restauración y respeto de una elección posterior sin cambiar las del usuario.
 
@@ -115,6 +125,11 @@ Ejecutarlo con `XDG_CONFIG_HOME` y `XDG_CACHE_HOME` temporales para aislar ajust
 directorios temporales: carpeta inicial, filtrado de audio, navegación, reproducción,
 agregado a cola, estados de carpetas vacías o inexistentes y que ningún control se
 superponga, también a 720×420. Guarda capturas en `build/test-artifacts/browser*.png`. No modifica la biblioteca del usuario.
+
+`python3 tests/test_video.py` genera un video con subtítulos y lo reproduce en la ventana
+real: imagen, búsqueda exacta, vista de onda, pantalla completa y todos los tamaños.
+
+`python3 tests/test_keys.py` comprueba que el teclado funcione antes del primer clic.
 
 `python3 tests/test_instance.py` abre Onda varias veces con ajustes temporales y verifica
 que los archivos lleguen a la primera ventana, también tras un cierre inesperado.
