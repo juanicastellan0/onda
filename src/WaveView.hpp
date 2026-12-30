@@ -6,11 +6,13 @@
 
 namespace onda {
 namespace colours {
-inline const juce::Colour bg{0xff0b1018}, panel{0xff111a26}, line{0xff253345}, text{0xffeaf1fa}, muted{0xff8a9bb0}, green{0xff62e7aa}, blue{0xff6bbffc};
+inline const juce::Colour bg{0xff0b1018}, panel{0xff111a26}, line{0xff253345}, text{0xffeaf1fa}, muted{0xff9aabc0}, green{0xff62e7aa}, blue{0xff6bbffc},
+    raised{0xff1d2c3e}, playhead{0xffffc577}, bass{0xff2fbe85}, middle{0xff6bbffc}, treble{0xfff4f8fd};
 }
 juce::String timeText(double seconds);
-class WaveView final : public juce::Component, public juce::SettableTooltipClient {
+class WaveView final : public juce::Component {
 public:
+    WaveView() { setOpaque(true); }
     void setWave(std::shared_ptr<const Waveform> wave);
     void setPosition(double seconds, bool playing);
     void setStatus(const juce::String& status);
@@ -36,7 +38,7 @@ private:
     View imageView_{-1, -1};
     juce::Rectangle<int> mainArea() const;
     juce::Rectangle<int> stripArea() const;
-    void drawWave(juce::Graphics&, juce::Rectangle<int>, View);
+    void drawWave(juce::Image&, View, juce::Colour background, bool dimPlayed) const;
     void requestSeek(double seconds);
     void seekAt(const juce::MouseEvent&, bool overview);
 };

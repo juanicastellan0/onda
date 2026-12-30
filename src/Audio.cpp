@@ -80,6 +80,12 @@ bool Audio::open(const std::string& path, bool autoplay) {
     }
     return true;
 }
+void Audio::close() {
+    gst_element_set_state(player_, GST_STATE_NULL);
+    path_.clear();
+    playing_ = false;
+    pendingSeek_ = -1;
+}
 void Audio::play(bool enabled) {
     if (path_.empty()) return;
     playing_ = enabled;
@@ -87,7 +93,8 @@ void Audio::play(bool enabled) {
 }
 bool Audio::seek(double seconds) {
     const double length = duration();
-    seconds = std::clamp(seconds, 0.0, std::max(0.0, length - 0.001));
+    seconds = std::max(0.0, seconds);
+    if (length > 0) seconds = std::min(seconds, std::max(0.0, length - 0.001)); // Unknown while loading.
     return gst_element_seek_simple(player_, GST_FORMAT_TIME,
         static_cast<GstSeekFlags>(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE),
         static_cast<gint64>(seconds * GST_SECOND));
@@ -155,7 +162,9 @@ PlaybackEvent Audio::poll() {
             break;
         }
         case GST_MESSAGE_EOS:
+            // Left in PLAYING, a later seek would start the sound again on its own.
             playing_ = false;
+            gst_element_set_state(player_, GST_STATE_PAUSED);
             event.ended = true;
             break;
         case GST_MESSAGE_ASYNC_DONE:

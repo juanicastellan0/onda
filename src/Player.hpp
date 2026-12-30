@@ -1,12 +1,34 @@
 #pragma once
 #include "Audio.hpp"
+#include "IconButton.hpp"
 #include "LibraryBrowser.hpp"
+#include "PlayOrder.hpp"
 #include "WaveView.hpp"
 #include <mutex>
-#include <random>
 #include <thread>
 
 namespace onda {
+class Look final : public juce::LookAndFeel_V4 {
+public:
+    // One line, shortened with an ellipsis: device names can be long.
+    juce::Font getComboBoxFont(juce::ComboBox&) override { return juce::Font(juce::FontOptions(13)); }
+    void positionComboBoxText(juce::ComboBox& box, juce::Label& label) override {
+        label.setBounds(box.getLocalBounds().withSizeKeepingCentre(box.getWidth(), 18).withTrimmedRight(26).withTrimmedLeft(4));
+        label.setFont(getComboBoxFont(box));
+        label.setMinimumHorizontalScale(1);
+    }
+};
+// Short message over the waveform; it never takes clicks and hides itself.
+class Notice final : public juce::Component, private juce::Timer {
+public:
+    Notice() { setInterceptsMouseClicks(false, false); setVisible(false); }
+    void show(const juce::String& text, bool error);
+    void paint(juce::Graphics&) override;
+private:
+    juce::String text_;
+    bool error_{};
+    void timerCallback() override { stopTimer(); setVisible(false); }
+};
 class Player final : public juce::Component, public juce::FileDragAndDropTarget,
                      private juce::Timer, private juce::ListBoxModel {
 public:
@@ -22,24 +44,26 @@ public:
     bool runSmokeStep(int step, const juce::File& fixture, const juce::File& screenshot);
     bool runBrowserSmokeStep(int step, const juce::File& root, const juce::File& screenshot);
 private:
+    enum class Panel { none, library, queue };
     struct WaveResult {
         std::mutex mutex;
         std::shared_ptr<Waveform> wave;
         juce::String error;
         bool ready{};
     };
-    juce::LookAndFeel_V4 look_;
+    Look look_;
     Audio audio_;
     WaveView wave_;
     LibraryBrowser browser_;
-    juce::TextButton browseTab_{"Explorar"}, queueTab_{"Cola"};
-    juce::TextButton open_{"Abrir archivos"}, folder_{"Agregar carpeta"}, clear_{"Vaciar"};
-    juce::TextButton previous_{"|<"}, play_{"Reproducir"}, next_{">|"};
-    juce::TextButton shuffle_{"Aleatorio"}, repeat_{"Repetir: no"};
-    juce::TextButton zoomIn_{"+"}, zoomOut_{"-"}, fit_{"Completa"};
+    IconButton libraryButton_{"Biblioteca", Icon::folder}, queueButton_{"Cola", Icon::queue};
+    IconButton open_{"Abrir archivos", Icon::add}, folder_{"Agregar carpeta a la cola", Icon::folder}, clear_{"Vaciar cola", Icon::none};
+    IconButton zoomOut_{"Alejar", Icon::zoomOut}, zoomReset_{"Volver a 8 segundos", Icon::none}, zoomIn_{"Acercar", Icon::zoomIn};
+    IconButton shuffle_{"Aleatorio", Icon::shuffle}, previous_{"Anterior", Icon::previous, 22}, play_{"Reproducir", Icon::play, 28};
+    IconButton next_{"Siguiente", Icon::next, 22}, repeat_{"Repetir: no", Icon::repeat};
     juce::ComboBox output_;
     juce::Slider volume_;
-    juce::Label title_, artist_, position_, status_, queueTitle_, outputLabel_;
+    juce::Label title_, artist_, position_, remaining_, volumeText_, queueTitle_;
+    Notice notice_;
     juce::ListBox queueList_{u8"Cola de reproducción", this};
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::TooltipWindow tooltips_{this, 650};
@@ -48,25 +72,38 @@ private:
     std::shared_ptr<WaveResult> result_;
     std::jthread worker_;
     juce::File configFile_, lastFolder_;
+    // The chosen output stays the preference while it is unplugged.
+    std::string preferredOutput_;
+    juce::String artistName_;
+    PlayOrder order_;
+    Panel panel_{Panel::library};
     int current_{-1}, repeatMode_{};
-    bool shuffleEnabled_{}, atEnd_{}, queueVisible_{};
-    std::mt19937 random_{std::random_device{}()};
+    bool shuffleEnabled_{}, atEnd_{};
     void timerCallback() override;
     int getNumRows() override { return static_cast<int>(queue_.size()); }
     void paintListBoxItem(int, juce::Graphics&, int, int, bool) override;
+    void listBoxItemClicked(int row, const juce::MouseEvent&) override;
     void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
     void deleteKeyPressed(int row) override;
     void choose(bool folder);
     void addFiles(const juce::StringArray& paths, bool replace, bool autoplay);
     void load(int index, bool autoplay);
     void startWave(const juce::File& file);
+    void stopWave();
+    void clearQueue();
+    void seekTo(double seconds);
     void togglePlay();
     void advance(int direction, bool ended = false);
     void refreshOutputs();
     void updateQueue();
-    void showQueue(bool visible);
+    void showPanel(Panel panel);
+    void showRepeatMode();
+    void showArtist();
+    void layoutTime();
+    bool wide() const { return getWidth() >= 900; }
+    bool layoutIsSound() const;
     void saveSettings();
     void restoreSettings();
-    void setStatus(const juce::String& text, bool error = false);
+    void notify(const juce::String& text, bool error = false) { notice_.show(text, error); }
 };
 } // namespace onda

@@ -2,20 +2,19 @@
 #include <algorithm>
 
 namespace onda {
+namespace { constexpr int actionWidth = 40; } // "Add to queue" at the end of every row.
 LibraryBrowser::LibraryBrowser() {
-    for (auto* button : {&up_, &home_, &refresh_, &add_}) {
+    for (auto* button : {&up_, &home_, &refresh_}) {
         addAndMakeVisible(button);
-        button->setWantsKeyboardFocus(false);
+        button->setTooltip(button->getName());
     }
-    for (juce::Component* child : std::initializer_list<juce::Component*>{&list_, &path_, &hint_, &empty_}) addAndMakeVisible(child);
+    for (juce::Component* child : std::initializer_list<juce::Component*>{&list_, &path_, &empty_}) addAndMakeVisible(child);
     list_.setRowHeight(48);
     list_.setMultipleSelectionEnabled(false);
     list_.setColour(juce::ListBox::backgroundColourId, colours::panel);
-    path_.setFont(juce::FontOptions(12, juce::Font::bold));
+    path_.setFont(juce::FontOptions(14, juce::Font::bold));
     path_.setColour(juce::Label::textColourId, colours::text);
-    hint_.setFont(juce::FontOptions(11));
-    hint_.setColour(juce::Label::textColourId, colours::muted);
-    hint_.setText(u8"Doble clic: abrir carpeta o escuchar", juce::dontSendNotification);
+    path_.setMinimumHorizontalScale(1);
     empty_.setFont(juce::FontOptions(13));
     empty_.setColour(juce::Label::textColourId, colours::muted);
     empty_.setJustificationType(juce::Justification::centred);
@@ -23,12 +22,6 @@ LibraryBrowser::LibraryBrowser() {
     up_.onClick = [this] { goUp(); };
     home_.onClick = [this] { goHome(); };
     refresh_.onClick = [this] { refresh(); };
-    add_.onClick = [this] { addSelected(); };
-    up_.setTooltip("Volver a la carpeta superior");
-    home_.setTooltip("Volver al inicio del explorador");
-    refresh_.setTooltip("Volver a leer los archivos de esta carpeta");
-    add_.setTooltip(u8"Agregar el archivo seleccionado o los audios de una carpeta a la cola");
-    add_.setEnabled(false);
     contents_.addChangeListener(this);
     scanThread_.startThread();
     setRoot(musicRoot());
@@ -52,9 +45,7 @@ void LibraryBrowser::navigate(const juce::File& folder) {
     list_.updateContent();
     list_.scrollToEnsureRowIsOnscreen(0);
     up_.setEnabled(folder_.getParentDirectory() != folder_);
-    const auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
-    const auto displayPath = folder_.isAChildOf(home) ? "~/" + folder_.getRelativePathFrom(home) : folder_.getFullPathName();
-    path_.setText(displayPath, juce::dontSendNotification);
+    path_.setText(folder_.getFileName().isEmpty() ? folder_.getFullPathName() : folder_.getFileName(), juce::dontSendNotification);
     path_.setTooltip(folder_.getFullPathName());
     updateEmptyMessage();
     repaint();
@@ -83,11 +74,23 @@ void LibraryBrowser::addSelected() {
     const auto file = fileAt(list_.getSelectedRow());
     if (file.exists() && onAdd) onAdd(file);
 }
-void LibraryBrowser::listBoxItemDoubleClicked(int row, const juce::MouseEvent&) { list_.selectRow(row); activateSelected(); }
-void LibraryBrowser::returnKeyPressed(int row) { list_.selectRow(row); activateSelected(); }
-void LibraryBrowser::selectedRowsChanged(int row) { add_.setEnabled(row >= 0 && row < entryCount()); }
+void LibraryBrowser::listBoxItemClicked(int row, const juce::MouseEvent& e) {
+    if (e.x < e.eventComponent->getWidth() - actionWidth) return;
+    list_.selectRow(row);
+    addSelected();
+}
+void LibraryBrowser::listBoxItemDoubleClicked(int row, const juce::MouseEvent& e) {
+    if (e.x >= e.eventComponent->getWidth() - actionWidth) return;
+    list_.selectRow(row);
+    activateSelected();
+}
+void LibraryBrowser::returnKeyPressed(int row) {
+    list_.selectRow(row);
+    if (juce::ModifierKeys::currentModifiers.isShiftDown()) addSelected();
+    else activateSelected();
+}
 juce::String LibraryBrowser::getNameForRow(int row) { return fileAt(row).getFileName(); }
-juce::String LibraryBrowser::getTooltipForRow(int row) { return fileAt(row).getFullPathName(); }
+juce::String LibraryBrowser::getTooltipForRow(int row) { return fileAt(row).getFileName() + juce::String(u8"\nDoble clic: abrir · +: agregar a la cola"); }
 void LibraryBrowser::changeListenerCallback(juce::ChangeBroadcaster*) {
     const auto selected = fileAt(list_.getSelectedRow());
     entries_.clear();
@@ -115,15 +118,15 @@ void LibraryBrowser::updateEmptyMessage() {
     empty_.setVisible(entries_.empty());
 }
 void LibraryBrowser::resized() {
-    const int width = getWidth(), height = getHeight();
-    up_.setBounds(0, 0, 56, 28);
-    home_.setBounds(62, 0, 80, 28);
-    refresh_.setBounds(width - 100, 0, 100, 28);
-    path_.setBounds(0, 39, width, 25);
-    list_.setBounds(0, 76, width, std::max(0, height - 144));
-    empty_.setBounds(list_.getBounds().reduced(14));
-    hint_.setBounds(0, height - 62, width, 20);
-    add_.setBounds(0, height - 32, width, 32);
+    auto area = getLocalBounds();
+    auto top = area.removeFromTop(44);
+    up_.setBounds(top.removeFromLeft(40));
+    refresh_.setBounds(top.removeFromRight(40));
+    home_.setBounds(top.removeFromRight(40));
+    path_.setBounds(top);
+    area.removeFromTop(4);
+    list_.setBounds(area);
+    empty_.setBounds(area.reduced(14));
 }
 void LibraryBrowser::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) {
     if (row < 0 || row >= entryCount()) return;
@@ -145,10 +148,11 @@ void LibraryBrowser::paintListBoxItem(int row, juce::Graphics& g, int width, int
     }
     g.setColour(colours::text);
     g.setFont(juce::FontOptions(13, entry.isDirectory ? juce::Font::bold : juce::Font::plain));
-    g.drawText(entry.filename, 43, 5, width - 50, 22, juce::Justification::centredLeft, true);
+    g.drawText(entry.filename, 43, 5, width - 43 - actionWidth, 22, juce::Justification::centredLeft, true);
     g.setColour(colours::muted);
     g.setFont(juce::FontOptions(11));
     const auto detail = entry.isDirectory ? juce::String("Carpeta") : fileAt(row).getFileExtension().substring(1).toUpperCase() + juce::String(u8" · ") + juce::File::descriptionOfSizeInBytes(entry.fileSize);
-    g.drawText(detail, 43, 27, width - 50, 16, juce::Justification::centredLeft, true);
+    g.drawText(detail, 43, 27, width - 43 - actionWidth, 16, juce::Justification::centredLeft, true);
+    drawIcon(g, Icon::add, juce::Rectangle<float>(18, 18).withCentre({static_cast<float>(width) - actionWidth / 2.0f, static_cast<float>(height) / 2}), colours::muted);
 }
 }

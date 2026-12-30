@@ -1,5 +1,6 @@
 #pragma once
 #include "AudioFiles.hpp"
+#include "IconButton.hpp"
 #include "WaveView.hpp"
 
 namespace onda {
@@ -29,17 +30,18 @@ private:
     juce::WildcardFileFilter filter_{audioFilePatterns, "*", "Audio"};
     juce::DirectoryContentsList contents_{&filter_, scanThread_};
     juce::ListBox list_{"Archivos", this};
-    juce::TextButton up_{"Subir"}, home_{"neobox"}, refresh_{"Actualizar"}, add_{"Agregar a cola"};
-    juce::Label path_, hint_, empty_;
+    IconButton up_{"Subir a la carpeta superior", Icon::up}, home_{"Volver al inicio del explorador", Icon::home};
+    IconButton refresh_{"Volver a leer la carpeta", Icon::refresh};
+    juce::Label path_, empty_;
     juce::File root_, folder_;
     std::vector<juce::DirectoryContentsList::FileInfo> entries_;
     int getNumRows() override { return entryCount(); }
     juce::String getNameForRow(int row) override;
     juce::String getTooltipForRow(int row) override;
     void paintListBoxItem(int, juce::Graphics&, int, int, bool) override;
+    void listBoxItemClicked(int, const juce::MouseEvent&) override;
     void listBoxItemDoubleClicked(int, const juce::MouseEvent&) override;
     void returnKeyPressed(int) override;
-    void selectedRowsChanged(int) override;
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
     juce::File fileAt(int row) const;
     void updateEmptyMessage();

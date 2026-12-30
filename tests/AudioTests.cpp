@@ -1,4 +1,5 @@
 #include "Audio.hpp"
+#include "PlayOrder.hpp"
 #include "SingleInstance.hpp"
 #include "Waveform.hpp"
 #include <chrono>
@@ -8,6 +9,7 @@
 #include <iostream>
 #include <mutex>
 #include <numbers>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
@@ -122,6 +124,16 @@ void playbackTests(const fs::path& directory, bool real) {
     audio.play(true);
     require(waitFor([&] { auto event = audio.poll(); require(event.error.empty(), event.error); return event.ended; }), "EOS delivered");
     require(!audio.playing(), "EOS resets play state");
+    require(audio.seek(1), "seek after the end");
+    require(waitFor([&] { audio.poll(); return std::abs(audio.position() - 1) < .1; }), "seek after the end reaches timestamp");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    audio.poll();
+    require(!audio.playing() && std::abs(audio.position() - 1) < .1, "seek after the end stays paused");
+    audio.play(true);
+    require(waitFor([&] { audio.poll(); return audio.position() > 1.2; }), "playback resumes after the end");
+    audio.close();
+    audio.play(true);
+    require(!audio.isOpen() && !audio.playing() && audio.position() == 0, "closed player stays silent");
     require(audio.open((directory / "missing.mp3").string(), true) == false || waitFor([&] { return !audio.poll().error.empty(); }), "missing file yields error");
     require(audio.open(fixture.string(), false), "recover after bad file");
     require(waitFor([&] { audio.poll(); return audio.duration() > 3.9; }), "valid file recovers");
@@ -148,6 +160,45 @@ void decodeTests(const fs::path& directory) {
     error.clear();
     require(decodeWaveform((directory / "format.flac").string(), cancelled.get_token(), error).points.empty(), "cancelled waveform exits");
 }
+void playOrderTests() {
+    PlayOrder order(1);
+    order.reset(3);
+    std::vector<int> heard{3};
+    for (int i = 0; i < 9; ++i) heard.push_back(order.next(10, false));
+    require(std::set<int>(heard.begin(), heard.end()).size() == 10, "shuffle plays every track once");
+    require(order.next(10, false) == -1, "shuffle ends when everything played");
+    require(order.previous() == heard[8] && order.previous() == heard[7], "previous retraces the shuffle");
+    require(order.next(10, false) == heard[8], "next goes forward again after previous");
+    require(order.next(10, false) == heard[9] && order.next(10, true) != heard[9], "a new round does not repeat the last track");
+    order.reset(0);
+    order.jumped(2);
+    order.jumped(5);
+    order.removed(2);
+    require(order.previous() == 0 && order.previous() == -1, "removed tracks leave the trail");
+    require(order.next(5, false) == 4, "rows after a removed track shift");
+    order.reset(0);
+    require(order.next(1, false) == -1 && order.next(1, true) == 0, "single track");
+    order.removed(0);
+    require(order.previous() == -1 && order.next(2, false) >= 0, "empty trail");
+}
+void pruneTests(const fs::path& directory) {
+    const auto folder = directory / "prune";
+    fs::create_directories(folder);
+    const auto now = fs::file_time_type::clock::now();
+    for (int i = 0; i < 4; ++i) {
+        const auto path = folder / (std::to_string(i) + ".owf");
+        std::ofstream(path) << std::string(100, 'x');
+        fs::last_write_time(path, now - std::chrono::hours(10 - i));
+    }
+    std::ofstream(folder / "other.txt") << std::string(500, 'x');
+    pruneCache(folder, 400);
+    require(fs::exists(folder / "0.owf"), "cache within the limit is kept");
+    pruneCache(folder, 250);
+    require(!fs::exists(folder / "0.owf") && !fs::exists(folder / "1.owf") && fs::exists(folder / "2.owf") && fs::exists(folder / "3.owf"), "oldest waveforms go first");
+    pruneCache(folder, 0);
+    require(fs::exists(folder / "3.owf") && fs::exists(folder / "other.txt"), "newest waveform and unrelated files stay");
+    pruneCache(directory / "missing", 0);
+}
 void singleInstanceTests(const fs::path& directory) {
     std::mutex mutex;
     std::vector<SingleInstance::Paths> received;
@@ -173,11 +224,13 @@ int main(int argc, char** argv) {
     const fs::path directory = fs::temp_directory_path() / ("onda-tests-" + std::to_string(getpid()));
     fs::create_directories(directory);
     try {
+        playOrderTests();
+        pruneTests(directory);
         singleInstanceTests(directory);
         waveformTests(directory);
         decodeTests(directory);
         playbackTests(directory, argc > 1 && std::string(argv[1]) == "--real-output");
-        std::cout << "PASS single instance, waveform, cache, zoom, decoding, play/pause, seek, device switching, EOS, recovery\n";
+        std::cout << "PASS shuffle order, cache limit, single instance, waveform, cache, zoom, decoding, play/pause, seek, device switching, EOS, recovery\n";
         fs::remove_all(directory);
         return 0;
     } catch (const std::exception& e) {

@@ -9,16 +9,18 @@ Abrí **Onda** desde Aplicaciones, ejecutá `onda [archivos...]`, o hacé doble 
 un archivo de audio después de instalarlo como predeterminado.
 
 - Abrir varios archivos, agregar carpetas y arrastrar archivos/carpetas a la ventana.
-- El panel izquierdo abre la pestaña **Explorar** en `~/music/neobox`, con carpetas
-  primero y los archivos de audio de cada nivel. Doble clic o Enter abre una
-  carpeta o reproduce una canción. **Subir** va al nivel superior, **neobox**
-  vuelve al inicio y **Actualizar** relee la carpeta. **Agregar a cola** agrega
-  la selección sin interrumpir la reproducción.
-- La pestaña **Cola** del mismo panel permite administrar los temas agregados.
-- Cola con anterior/siguiente, aleatorio y repetición de tema o cola.
-- Doble clic en una canción de la cola para escucharla; Supr la quita de la cola.
-- Forma de onda con graves verdes, medios azules y agudos claros, siguiendo el
-  enfoque de NeoBox. La línea amarilla queda fija en el centro y el audio se
+- La onda ocupa toda la ventana. **Biblioteca** y **Cola** abren un panel a la
+  izquierda solo cuando hace falta; Onda recuerda cuál quedó abierto.
+- **Biblioteca** empieza en `~/music/neobox`, con carpetas primero y los archivos de
+  audio de cada nivel. Doble clic o Enter abre una carpeta o reproduce una canción;
+  **+** o Shift + Enter la agrega a la cola sin interrumpir. Los iconos de arriba
+  suben de nivel, vuelven al inicio y releen la carpeta.
+- **Cola** permite agregar carpetas, vaciar y quitar temas.
+- Cola con anterior/siguiente, aleatorio y repetición de tema o cola. El aleatorio
+  pasa por todos los temas antes de repetir, y **Anterior** vuelve al que sonó antes.
+- Doble clic en una canción de la cola para escucharla; Supr o **×** la quita.
+- Forma de onda en tres capas superpuestas: graves verdes, medios azules y agudos
+  claros. La capa más alta llega al pico real del audio y lo ya escuchado se atenúa. La línea amarilla queda fija en el centro y el audio se
   desplaza detrás, también al buscar en pausa y en los extremos del archivo.
   Abre con 8 segundos visibles, con análisis cada 2 ms (500 puntos por segundo),
   dibujo a la resolución física de la pantalla y actualización de hasta 60 Hz.
@@ -26,19 +28,21 @@ un archivo de audio después de instalarlo como predeterminado.
   conservan los picos al alejar el zoom sin recorrer toda la canción por cuadro.
 - Clic sobre la onda para buscar; arrastrarla a la derecha retrocede y a la
   izquierda avanza. Rueda para zoom hasta una ventana de 100 ms; Shift + rueda
-  para buscar. La franja inferior permite navegar por toda la canción. **Completa**
-  muestra todo el archivo conservando la línea central.
+  para buscar. La franja inferior permite navegar por toda la canción. El valor
+  entre − y + indica los segundos visibles; un clic vuelve a 8.
 - Elegir la salida en **Escuchar en**: sistema, parlantes, USB, HDMI o Bluetooth
   conectado, según los dispositivos que exponga el sistema. La posición y el
-  estado de pausa se conservan al cambiar. Si una salida se desconecta, vuelve
-  a la salida del sistema. No cambia la salida global de otras aplicaciones.
-- Guarda cola, volumen y salida seleccionada. Al iniciar desde el menú, recupera
+  estado de pausa se conservan al cambiar. Si una salida se desconecta, usa la
+  del sistema y vuelve a la elegida cuando se conecta de nuevo. No cambia la salida global de otras aplicaciones.
+- Guarda cola, volumen y salida seleccionada. Los archivos que no estén disponibles,
+  por ejemplo en un disco desconectado, conservan su lugar y se saltean. Al iniciar desde el menú, recupera
   la cola en pausa. Abrir un archivo desde el escritorio inicia su reproducción.
 - Una sola instancia: los archivos abiertos desde el escritorio van a la ventana existente.
   Se envían por un socket privado de la sesión (`$XDG_RUNTIME_DIR/onda.sock`).
 
 Atajos: Espacio para reproducir/pausar; ←/→ para retroceder/avanzar 5 segundos;
-Ctrl+O para abrir; +/− para zoom; 0 para ver la canción completa.
+Ctrl+O para abrir; +/− para zoom; 0 para ver la canción completa; B para la
+biblioteca; C para la cola.
 
 WAV, MP3, FLAC, Ogg/Vorbis, Opus y M4A/AAC están cubiertos por las pruebas. Otros
 formatos dependen de los decodificadores GStreamer instalados. Asociar todos los
@@ -83,8 +87,8 @@ Antes guarda las aplicaciones predeterminadas anteriores en
 Sin `--default` instala la aplicación sin cambiar las asociaciones.
 
 Preferencias: `${XDG_CONFIG_HOME:-~/.config}/onda/settings.json`.
-Ondas: `${XDG_CACHE_HOME:-~/.cache}/onda/waveforms/`; se regeneran si cambia el
-tamaño, la fecha del archivo o la versión del análisis. Las ondas anteriores de
+Ondas: `${XDG_CACHE_HOME:-~/.cache}/onda/waveforms/`; ocupan hasta
+512 MB y se borran primero las que hace más que no se usan. Se regeneran si cambia el tamaño, la fecha del archivo o la versión del análisis. Las ondas anteriores de
 64 puntos/s se regeneran una vez al abrir el audio. No convierte ni modifica los
 archivos originales.
 
@@ -95,7 +99,7 @@ reproducción/pausa, búsqueda, cambio de salida conservando posición, fin de p
 y recuperación después de un archivo inválido. Usa una salida silenciosa.
 
 `bash scripts/check.sh` compila y ejecuta las pruebas del motor, de instalación,
-del explorador gráfico y de instancia única (requiere Xvfb).
+del explorador gráfico, de instancia única y de restauración de sesión (requiere Xvfb).
 La prueba del instalador usa directorios XDG temporales: comprueba asociaciones,
 restauración y respeto de una elección posterior sin cambiar las del usuario.
 
@@ -109,8 +113,8 @@ Ejecutarlo con `XDG_CONFIG_HOME` y `XDG_CACHE_HOME` temporales para aislar ajust
 
 `python3 tests/test_browser.py` prueba el explorador en una GUI real con Xvfb y
 directorios temporales: carpeta inicial, filtrado de audio, navegación, reproducción,
-agregado a cola y estados de carpetas vacías o inexistentes. Guarda una captura en
-`build/test-artifacts/browser.png`. No modifica la biblioteca del usuario.
+agregado a cola, estados de carpetas vacías o inexistentes y que ningún control se
+superponga, también a 720×420. Guarda capturas en `build/test-artifacts/browser*.png`. No modifica la biblioteca del usuario.
 
 `python3 tests/test_instance.py` abre Onda varias veces con ajustes temporales y verifica
 que los archivos lleguen a la primera ventana, también tras un cierre inesperado.

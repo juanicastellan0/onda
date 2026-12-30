@@ -21,7 +21,7 @@ public:
         setUsingNativeTitleBar(true);
         setContentOwned(new Player, true);
         setResizable(true, true);
-        setResizeLimits(1040, 660, 3000, 2000);
+        setResizeLimits(720, 420, 8000, 5000);
         centreWithSize(1160, 760);
         setVisible(true);
     }

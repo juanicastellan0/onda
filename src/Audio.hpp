@@ -18,6 +18,8 @@ public:
     Audio(const Audio&) = delete;
     Audio& operator=(const Audio&) = delete;
     bool open(const std::string& path, bool autoplay);
+    void close();
+    bool isOpen() const { return !path_.empty(); }
     void play(bool enabled);
     bool seek(double seconds);
     void setVolume(double volume);

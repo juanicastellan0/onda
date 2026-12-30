@@ -30,7 +30,7 @@ if(ONDA_BUILD_GUI)
 set(JUCE_SOURCE_DIR "${CMAKE_SOURCE_DIR}/../neobox/third_party/JUCE" CACHE PATH "JUCE 9 checkout")
 add_subdirectory("${JUCE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/juce" EXCLUDE_FROM_ALL)
 juce_add_gui_app(onda PRODUCT_NAME "Onda" COMPANY_NAME "Sevenfrex" BUNDLE_ID "local.sevenfrex.onda" NEEDS_WEB_BROWSER FALSE NEEDS_CURL FALSE)
-target_sources(onda PRIVATE src/Main.cpp src/Player.cpp src/WaveView.cpp src/LibraryBrowser.cpp)
+target_sources(onda PRIVATE src/Main.cpp src/Player.cpp src/WaveView.cpp src/LibraryBrowser.cpp src/IconButton.cpp)
 target_compile_definitions(onda PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1
   JUCE_APPLICATION_NAME_STRING="Onda" JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
 target_link_libraries(onda PRIVATE onda_audio juce::juce_gui_basics)

@@ -13,7 +13,7 @@ struct Waveform {
     static constexpr int framesPerPoint = 48; // 500 points/sec: one peak every 2 ms.
     std::uint64_t frames{};
     std::vector<Point> points;
-    // Coarser peak/energy summaries keep drawing proportional to screen width.
+    // Coarser per-band maxima keep drawing proportional to screen width.
     std::vector<std::vector<Point>> levels;
     void buildLevels();
     double seconds() const { return static_cast<double>(frames) / rate; }
@@ -51,4 +51,6 @@ private:
 Waveform decodeWaveform(const std::string& path, std::stop_token stop, std::string& error);
 bool writeCache(const std::filesystem::path& path, const Waveform& wave);
 bool readCache(const std::filesystem::path& path, Waveform& wave);
+// Delete the least recently used waveforms until the folder fits. They can always be rebuilt.
+void pruneCache(const std::filesystem::path& folder, std::uintmax_t maximumBytes);
 } // namespace onda

@@ -20,8 +20,8 @@ int wavePixels(const juce::Image& image, juce::Rectangle<int> bounds) {
 double transientX(const juce::Image& image) {
     double sum = 0;
     int count = 0;
-    for (int x = 12; x < image.getWidth() - 12; ++x) {
-        if (isWaveColour(image.getPixelAt(x, 60))) { sum += x; ++count; }
+    for (int x = 0; x < image.getWidth(); ++x) {
+        if (isWaveColour(image.getPixelAt(x, 40))) { sum += x; ++count; }
     }
     check(count > 0, "the high transient must be visible");
     return sum / count;
@@ -60,7 +60,7 @@ bool runWaveViewTests(const juce::File& screenshots) {
             const auto range = view.visibleRange();
             check(std::abs(range.start + range.length / 2 - position) < 1e-9, "time must stay at the centre");
             const auto image = snapshot();
-            for (int y : {40, 100, 200, 245}) check(image.getPixelAt(400, y) == amber, "yellow marker moved away from centre");
+            for (int y : {2, 40, 100, 200, 245}) check(image.getPixelAt(400, y) == amber, "yellow marker moved away from centre");
         }
         view.setPosition(0, false);
         auto start = snapshot();
@@ -73,7 +73,15 @@ bool runWaveViewTests(const juce::File& screenshots) {
         view.setPosition(7, true);
         auto after = snapshot();
         save(screenshots.getChildFile("moving-7.png"), after);
-        check(std::abs((transientX(after) - transientX(before)) + 194) < 4, "the same transient must move left behind the fixed marker");
+        check(std::abs((transientX(after) - transientX(before)) + 200) < 4, "the same transient must move left behind the fixed marker");
+        const auto has = [&](juce::Colour colour, int from, int to) {
+            for (int x = from; x < to; ++x) for (int y = 0; y < 264; ++y) if (after.getPixelAt(x, y) == colour) return true;
+            return false;
+        };
+        for (const auto colour : {onda::colours::bass, onda::colours::middle, onda::colours::treble}) {
+            check(has(colour, 402, 790), "the three bands must be visible at once");
+            check(!has(colour, 0, 398), "played audio must be dimmed");
+        }
         view.setPosition(12, false);
         auto end = snapshot();
         check(wavePixels(end, {402, 35, 386, 210}) == 0, "audio must not repeat after the file ends");
@@ -94,19 +102,19 @@ bool runWaveViewTests(const juce::File& screenshots) {
         view.setWave(wave); // restore the default eight-second window
         double requested = -1;
         view.onSeek = [&](double seconds) { requested = seconds; };
-        auto click = mouse(view, {594, 140}, {594, 140});
+        auto click = mouse(view, {600, 140}, {600, 140});
         view.mouseDown(click); view.mouseUp(click);
         check(std::abs(requested - 6) < 1e-9, "click-to-seek mapping");
         view.setPosition(4, false);
         auto press = mouse(view, {400, 140}, {400, 140});
         view.mouseDown(press);
-        auto drag = mouse(view, {497, 140}, {400, 140}, {}, true);
+        auto drag = mouse(view, {500, 140}, {400, 140}, {}, true);
         view.mouseDrag(drag); view.mouseUp(drag);
         check(std::abs(requested - 3) < 1e-9, "dragging the wave right must rewind by one second");
-        auto overview = mouse(view, {206, 300}, {206, 300});
+        auto overview = mouse(view, {200, 316}, {200, 316});
         view.mouseDown(overview);
         check(std::abs(requested - 3) < 1e-9, "overview absolute seek");
-        auto overviewDrag = mouse(view, {594, 300}, {206, 300}, {}, true);
+        auto overviewDrag = mouse(view, {600, 316}, {200, 316}, {}, true);
         view.mouseDrag(overviewDrag); view.mouseUp(overviewDrag);
         check(std::abs(requested - 9) < 1e-9, "overview dragging must not drift when the waveform recentres");
         view.setPosition(6, false);
@@ -120,6 +128,14 @@ bool runWaveViewTests(const juce::File& screenshots) {
         view.mouseWheelMove(normal, wheel);
         check(view.visibleRange().length < length && std::abs(view.visibleRange().start + view.visibleRange().length / 2 - requested) < 1e-9,
             "mouse-wheel zoom must keep the current time centred");
+        view.setSize(1160, 600);
+        view.setPosition(0, false);
+        view.setWave(wave);
+        constexpr int frames = 40;
+        juce::Image screen(juce::Image::RGB, 2320, 1200, true, juce::SoftwareImageType());
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < frames; ++i) { view.setPosition(3 + i * .017, true); juce::Graphics g(screen); g.addTransform(juce::AffineTransform::scale(2)); view.paintEntireComponent(g, false); }
+        std::cout << "Full-width frame at 2x: " << (juce::Time::getMillisecondCounterHiRes() - started) / frames << " ms" << std::endl;
         std::cout << "PASS fixed marker, moving waveform, start/end padding, detail, HiDPI, click/drag/overview seeking, zoom" << std::endl;
         return true;
     } catch (const std::exception& error) {

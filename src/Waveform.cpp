@@ -30,9 +30,9 @@ void Waveform::buildLevels() {
             if (i + 1 < source.size()) {
                 const auto& next = source[i + 1];
                 combined.peak = std::max(combined.peak, next.peak);
-                combined.low += next.low;
-                combined.mid += next.mid;
-                combined.high += next.high;
+                combined.low = std::max(combined.low, next.low);
+                combined.mid = std::max(combined.mid, next.mid);
+                combined.high = std::max(combined.high, next.high);
             }
             reduced.push_back(combined);
         }
@@ -172,7 +172,11 @@ bool readCache(const std::filesystem::path& path, Waveform& wave) {
     in.read(magic, 8);
     in.read(reinterpret_cast<char*>(&frames), sizeof(frames));
     in.read(reinterpret_cast<char*>(&count), sizeof(count));
-    if (!in || std::memcmp(magic, "ONDAW003", 8) || count > 8'000'000 || frames == 0 ||
+    // The real file size bounds the allocation, so long recordings are cached too.
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (!in || ec || std::memcmp(magic, "ONDAW003", 8) || frames == 0 || size < 24 ||
+        (size - 24) % sizeof(Point) != 0 || count != (size - 24) / sizeof(Point) ||
         count != frames / Waveform::framesPerPoint + (frames % Waveform::framesPerPoint != 0)) return false;
     Waveform candidate;
     candidate.frames = frames;
@@ -184,6 +188,27 @@ bool readCache(const std::filesystem::path& path, Waveform& wave) {
     }
     candidate.buildLevels();
     wave = std::move(candidate);
+    std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec); // Recently used.
     return true;
+}
+void pruneCache(const std::filesystem::path& folder, std::uintmax_t maximumBytes) {
+    struct Entry { std::filesystem::path path; std::uintmax_t size; std::filesystem::file_time_type used; };
+    std::vector<Entry> entries;
+    std::uintmax_t total = 0;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code skip;
+        if (it->path().extension() != ".owf" || !it->is_regular_file(skip)) continue;
+        const auto size = it->file_size(skip);
+        const auto used = skip ? std::filesystem::file_time_type{} : it->last_write_time(skip);
+        if (skip) continue;
+        total += size;
+        entries.push_back({it->path(), size, used});
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.used < b.used; });
+    // The newest entry always stays, even if it is larger than the limit by itself.
+    for (std::size_t i = 0; i + 1 < entries.size() && total > maximumBytes; ++i) {
+        if (std::filesystem::remove(entries[i].path, ec)) total -= entries[i].size;
+    }
 }
 } // namespace onda
