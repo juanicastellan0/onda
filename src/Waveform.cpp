@@ -1,0 +1,189 @@
+#include "Waveform.hpp"
+#include <gst/app/gstappsink.h>
+#include <algorithm>
+#include <cmath>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <numbers>
+
+namespace onda {
+View centredView(double position, double length, double total) {
+    total = std::max(0.0, total);
+    position = std::clamp(position, 0.0, total);
+    length = std::clamp(length, 0.1, std::max(0.1, 2 * total));
+    // Padding before/after the file keeps time zero and the end under the centre marker.
+    return {position - length * .5, length};
+}
+View zoomCentredView(View view, double factor, double position, double total) {
+    return centredView(position, view.length * factor, total);
+}
+void Waveform::buildLevels() {
+    levels.clear();
+    for (std::size_t level = 0;; ++level) {
+        const auto& source = level == 0 ? points : levels[level - 1];
+        if (source.size() <= 1) break;
+        std::vector<Point> reduced;
+        reduced.reserve((source.size() + 1) / 2);
+        for (std::size_t i = 0; i < source.size(); i += 2) {
+            auto combined = source[i];
+            if (i + 1 < source.size()) {
+                const auto& next = source[i + 1];
+                combined.peak = std::max(combined.peak, next.peak);
+                combined.low += next.low;
+                combined.mid += next.mid;
+                combined.high += next.high;
+            }
+            reduced.push_back(combined);
+        }
+        levels.push_back(std::move(reduced));
+    }
+}
+WaveformBuilder::Biquad::Biquad(double hz, bool high) {
+    const double w = 2 * std::numbers::pi * hz / Waveform::rate;
+    const double c = std::cos(w), alpha = std::sin(w) / std::sqrt(2.0), a0 = 1 + alpha;
+    b0 = (high ? 1 + c : 1 - c) / 2 / a0;
+    b1 = (high ? -(1 + c) : 1 - c) / a0;
+    b2 = b0;
+    a1 = -2 * c / a0;
+    a2 = (1 - alpha) / a0;
+}
+double WaveformBuilder::Biquad::process(double x) {
+    const double y = b0 * x + s1;
+    s1 = b1 * x - a1 * y + s2;
+    s2 = b2 * x - a2 * y;
+    return y;
+}
+WaveformBuilder::WaveformBuilder() : low_(150, false), rest_(150, true), mid_(2500, false), high_(2500, true) {}
+void WaveformBuilder::append(const float* samples, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+        const double x = std::isfinite(samples[i]) ? samples[i] : 0;
+        appendFrame(x, std::abs(x));
+    }
+}
+void WaveformBuilder::appendStereo(const float* interleaved, std::size_t frames) {
+    for (std::size_t i = 0; i < frames; ++i) {
+        const double left = std::isfinite(interleaved[i * 2]) ? interleaved[i * 2] : 0;
+        const double right = std::isfinite(interleaved[i * 2 + 1]) ? interleaved[i * 2 + 1] : 0;
+        appendFrame((left + right) * .5, std::max(std::abs(left), std::abs(right)));
+    }
+}
+void WaveformBuilder::appendFrame(double mono, double peak) {
+    const double l = low_.process(mono), r = rest_.process(mono);
+    const double m = mid_.process(r), h = high_.process(r);
+    peak_ = std::max(peak_, peak);
+    lowSum_ += l * l;
+    midSum_ += m * m;
+    highSum_ += h * h;
+    ++data_.frames;
+    if (++count_ == Waveform::framesPerPoint) flush();
+}
+void WaveformBuilder::flush() {
+    if (count_ == 0) return;
+    data_.points.push_back({static_cast<float>(peak_), static_cast<float>(std::sqrt(lowSum_ / count_)),
+        static_cast<float>(std::sqrt(midSum_ / count_)), static_cast<float>(std::sqrt(highSum_ / count_))});
+    count_ = 0;
+    peak_ = lowSum_ = midSum_ = highSum_ = 0;
+}
+Waveform WaveformBuilder::finish() { flush(); data_.buildLevels(); return std::move(data_); }
+
+Waveform decodeWaveform(const std::string& path, std::stop_token stop, std::string& error) {
+    // Playbin chooses only an audio stream, avoiding unlinked video pads / attached artwork.
+    GstElement* pipeline = gst_element_factory_make("playbin", nullptr);
+    GError* parseError = nullptr;
+    GstElement* sinkBin = gst_parse_bin_from_description(
+        "audioconvert ! audioresample ! audio/x-raw,format=F32LE,channels=2,rate=24000 ! "
+        "appsink name=wave sync=false max-buffers=8 wait-on-eos=false", TRUE, &parseError);
+    if (!pipeline || !sinkBin || parseError) {
+        error = parseError ? parseError->message : "No se pudo crear el decodificador";
+        if (parseError) g_error_free(parseError);
+        if (pipeline) gst_object_unref(pipeline);
+        if (sinkBin) gst_object_unref(sinkBin);
+        return {};
+    }
+    GstElement* sink = gst_bin_get_by_name(GST_BIN(sinkBin), "wave");
+    gchar* uri = gst_filename_to_uri(path.c_str(), nullptr);
+    gst_object_ref_sink(sinkBin);
+    g_object_set(pipeline, "uri", uri, "audio-sink", sinkBin, "flags", 2u, nullptr);
+    gst_object_unref(sinkBin);
+    g_free(uri);
+    GstBus* bus = gst_element_get_bus(pipeline);
+    gst_element_set_state(pipeline, GST_STATE_PLAYING);
+    WaveformBuilder builder;
+    auto lastSample = std::chrono::steady_clock::now();
+    while (!stop.stop_requested()) {
+        GstSample* sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 100 * GST_MSECOND);
+        if (sample) {
+            GstBuffer* buffer = gst_sample_get_buffer(sample);
+            GstMapInfo map{};
+            if (gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+                builder.appendStereo(reinterpret_cast<const float*>(map.data), map.size / (2 * sizeof(float)));
+                gst_buffer_unmap(buffer, &map);
+            }
+            gst_sample_unref(sample);
+            lastSample = std::chrono::steady_clock::now();
+        } else {
+            GstMessage* message = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+            if (message) {
+                GError* detail = nullptr;
+                gst_message_parse_error(message, &detail, nullptr);
+                error = detail ? detail->message : "No se pudo leer el audio";
+                if (detail) g_error_free(detail);
+                gst_message_unref(message);
+                break;
+            }
+            if (gst_app_sink_is_eos(GST_APP_SINK(sink))) break;
+            if (std::chrono::steady_clock::now() - lastSample > std::chrono::seconds(15)) {
+                error = "El archivo no contiene audio decodificable";
+                break;
+            }
+        }
+    }
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    gst_object_unref(sink);
+    gst_object_unref(bus);
+    gst_object_unref(pipeline);
+    if (stop.stop_requested() || !error.empty()) return {};
+    auto result = builder.finish();
+    if (result.frames == 0) error = "El archivo no contiene audio";
+    return result;
+}
+
+bool writeCache(const std::filesystem::path& path, const Waveform& wave) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    auto temporary = path;
+    temporary += ".tmp";
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    const std::uint64_t count = wave.points.size();
+    out.write("ONDAW003", 8);
+    out.write(reinterpret_cast<const char*>(&wave.frames), sizeof(wave.frames));
+    out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+    out.write(reinterpret_cast<const char*>(wave.points.data()), static_cast<std::streamsize>(count * sizeof(Point)));
+    out.close();
+    if (!out) { std::filesystem::remove(temporary, ec); return false; }
+    std::filesystem::rename(temporary, path, ec);
+    return !ec;
+}
+bool readCache(const std::filesystem::path& path, Waveform& wave) {
+    std::ifstream in(path, std::ios::binary);
+    char magic[8]{};
+    std::uint64_t frames{}, count{};
+    in.read(magic, 8);
+    in.read(reinterpret_cast<char*>(&frames), sizeof(frames));
+    in.read(reinterpret_cast<char*>(&count), sizeof(count));
+    if (!in || std::memcmp(magic, "ONDAW003", 8) || count > 8'000'000 || frames == 0 ||
+        count != frames / Waveform::framesPerPoint + (frames % Waveform::framesPerPoint != 0)) return false;
+    Waveform candidate;
+    candidate.frames = frames;
+    candidate.points.resize(count);
+    in.read(reinterpret_cast<char*>(candidate.points.data()), static_cast<std::streamsize>(count * sizeof(Point)));
+    if (!in) return false;
+    for (const auto& p : candidate.points) {
+        for (float v : {p.peak, p.low, p.mid, p.high}) if (!std::isfinite(v) || v < 0) return false;
+    }
+    candidate.buildLevels();
+    wave = std::move(candidate);
+    return true;
+}
+} // namespace onda

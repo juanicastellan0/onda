@@ -1,0 +1,129 @@
+# Onda
+
+Reproductor de música local para Linux, escrito en C++20. Interfaz nativa JUCE y
+reproducción con GStreamer sobre PulseAudio/PipeWire.
+
+## Uso
+
+Abrí **Onda** desde Aplicaciones, ejecutá `onda [archivos...]`, o hacé doble clic en
+un archivo de audio después de instalarlo como predeterminado.
+
+- Abrir varios archivos, agregar carpetas y arrastrar archivos/carpetas a la ventana.
+- El panel izquierdo abre la pestaña **Explorar** en `~/music/neobox`, con carpetas
+  primero y los archivos de audio de cada nivel. Doble clic o Enter abre una
+  carpeta o reproduce una canción. **Subir** va al nivel superior, **neobox**
+  vuelve al inicio y **Actualizar** relee la carpeta. **Agregar a cola** agrega
+  la selección sin interrumpir la reproducción.
+- La pestaña **Cola** del mismo panel permite administrar los temas agregados.
+- Cola con anterior/siguiente, aleatorio y repetición de tema o cola.
+- Doble clic en una canción de la cola para escucharla; Supr la quita de la cola.
+- Forma de onda con graves verdes, medios azules y agudos claros, siguiendo el
+  enfoque de NeoBox. La línea amarilla queda fija en el centro y el audio se
+  desplaza detrás, también al buscar en pausa y en los extremos del archivo.
+  Abre con 8 segundos visibles, con análisis cada 2 ms (500 puntos por segundo),
+  dibujo a la resolución física de la pantalla y actualización de hasta 60 Hz.
+  Se calcula en segundo plano y se guarda en caché. Los resúmenes por niveles
+  conservan los picos al alejar el zoom sin recorrer toda la canción por cuadro.
+- Clic sobre la onda para buscar; arrastrarla a la derecha retrocede y a la
+  izquierda avanza. Rueda para zoom hasta una ventana de 100 ms; Shift + rueda
+  para buscar. La franja inferior permite navegar por toda la canción. **Completa**
+  muestra todo el archivo conservando la línea central.
+- Elegir la salida en **Escuchar en**: sistema, parlantes, USB, HDMI o Bluetooth
+  conectado, según los dispositivos que exponga el sistema. La posición y el
+  estado de pausa se conservan al cambiar. Si una salida se desconecta, vuelve
+  a la salida del sistema. No cambia la salida global de otras aplicaciones.
+- Guarda cola, volumen y salida seleccionada. Al iniciar desde el menú, recupera
+  la cola en pausa. Abrir un archivo desde el escritorio inicia su reproducción.
+- Una sola instancia: los archivos abiertos desde el escritorio van a la ventana existente.
+
+Atajos: Espacio para reproducir/pausar; ←/→ para retroceder/avanzar 5 segundos;
+Ctrl+O para abrir; +/− para zoom; 0 para ver la canción completa.
+
+WAV, MP3, FLAC, Ogg/Vorbis, Opus y M4A/AAC están cubiertos por las pruebas. Otros
+formatos dependen de los decodificadores GStreamer instalados. Asociar todos los
+tipos MIME de audio del escritorio no implica que exista un decodificador para
+cada formato histórico o propietario. Las listas M3U/PLS y archivos auxiliares de
+otros formatos no son canciones decodificables.
+
+## Compilar en Ubuntu 24.04
+
+Necesita CMake, Ninja, un compilador C++20, los requisitos gráficos de NeoBox y
+GStreamer con sus plugins base/good/bad/ugly/libav. Usa JUCE 9.0.2 del checkout
+vecino `../neobox/third_party/JUCE`; también se puede indicar otro checkout con
+`-DJUCE_SOURCE_DIR=/ruta/a/JUCE`. No modifica NeoBox.
+
+Con headers de GStreamer/GLib ya instalados:
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 2
+ctest --test-dir build --output-on-failure
+```
+
+Si faltan esos headers, `bash scripts/bootstrap.sh` descarga los paquetes de
+desarrollo con APT y los extrae únicamente en `.deps/`, sin sudo ni cambios a
+los paquetes del sistema. Los runtimes se siguen usando desde el sistema.
+
+## Instalar / desinstalar
+
+```bash
+bash scripts/install.sh --default
+# Si ya está compilado y probado:
+bash scripts/install.sh --no-build --default
+# Quitar la instalación y restaurar asociaciones que todavía usen Onda:
+bash scripts/install.sh --uninstall
+```
+
+La instalación copia el binario a `~/.local/share/onda/Onda`, crea el comando
+`~/.local/bin/onda`, un icono y una entrada en el menú. `--default` registra y
+verifica las asociaciones `audio/*` del escritorio y contenedores Ogg/FLAC.
+Antes guarda las aplicaciones predeterminadas anteriores en
+`~/.local/share/onda/previous-defaults.json` para poder restaurarlas.
+Sin `--default` instala la aplicación sin cambiar las asociaciones.
+
+Preferencias: `${XDG_CONFIG_HOME:-~/.config}/onda/settings.json`.
+Ondas: `${XDG_CACHE_HOME:-~/.cache}/onda/waveforms/`; se regeneran si cambia el
+tamaño, la fecha del archivo o la versión del análisis. Las ondas anteriores de
+64 puntos/s se regeneran una vez al abrir el audio. No convierte ni modifica los
+archivos originales.
+
+## Validación
+
+`onda_tests` verifica bandas por frecuencia, picos, caché, zoom, seis formatos,
+reproducción/pausa, búsqueda, cambio de salida conservando posición, fin de pista
+y recuperación después de un archivo inválido. Usa una salida silenciosa.
+
+`bash scripts/check.sh` compila y ejecuta las pruebas del motor, de instalación
+y del explorador gráfico (requiere Xvfb).
+La prueba del instalador usa directorios XDG temporales: comprueba asociaciones,
+restauración y respeto de una elección posterior sin cambiar las del usuario.
+
+`build/onda_tests --real-output` repite el recorrido con los dispositivos reales
+a volumen cero, sin cambiar los valores del sistema.
+
+El modo de integración `Onda --smoke-test /ruta/fixture.wav /ruta/captura.png`
+abre la GUI real, reproduce en silencio, pausa, busca, hace zoom y cambia de
+salida; captura la ventana y termina con código 0 si las verificaciones pasan.
+Ejecutarlo con `XDG_CONFIG_HOME` y `XDG_CACHE_HOME` temporales para aislar ajustes.
+
+`python3 tests/test_browser.py` prueba el explorador en una GUI real con Xvfb y
+directorios temporales: carpeta inicial, filtrado de audio, navegación, reproducción,
+agregado a cola y estados de carpetas vacías o inexistentes. Guarda una captura en
+`build/test-artifacts/browser.png`. No modifica la biblioteca del usuario.
+
+`xvfb-run -a build/onda_artefacts/Release/Onda --waveform-tests build/test-artifacts/waveform`
+verifica la línea central, movimiento de un mismo transitorio entre cuadros,
+espacios antes/después del archivo, zoom, gestos de búsqueda y dibujo HiDPI.
+Las capturas quedan en el directorio indicado.
+
+## Referencias y reutilización
+
+- NeoBox: adaptación en streaming del análisis de onda con filtros Linkwitz-Riley
+  de cuarto orden a 150 Hz y 2,5 kHz, mezcla de colores y navegación con overview.
+- Los reproductores web locales aportan el flujo de abrir/previsualizar y controles
+  directos; no se incorpora una web ni un servidor a la aplicación.
+- API oficial: [playbin](https://gstreamer.freedesktop.org/documentation/playback/playbin.html),
+  [appsink](https://gstreamer.freedesktop.org/documentation/app/appsink.html),
+  [DeviceMonitor](https://gstreamer.freedesktop.org/documentation/gstreamer/gstdevicemonitor.html).
+- JUCE mantiene su licencia propia; seguir las condiciones de la licencia utilizada
+  por NeoBox antes de distribuir binarios a terceros.
