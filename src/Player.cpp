@@ -220,14 +220,7 @@ void Player::addFiles(const juce::StringArray& paths, bool replace, bool autopla
     else setStatus(juce::String(static_cast<int>(incoming.size())) + " archivos agregados a la cola");
     saveSettings();
 }
-void Player::openArguments(const juce::String& arguments) {
-    const auto args = juce::StringArray::fromTokens(arguments, true);
-    juce::StringArray paths;
-    for (auto arg : args) {
-        arg = arg.unquoted();
-        if (arg.startsWith("file://")) arg = juce::URL(arg).getLocalFile().getFullPathName();
-        if (arg.isNotEmpty() && !arg.startsWith("--")) paths.add(juce::File::getCurrentWorkingDirectory().getChildFile(arg).getFullPathName());
-    }
+void Player::openPaths(const juce::StringArray& paths) {
     if (!paths.isEmpty()) addFiles(paths, true, true);
     toFront(true);
     grabKeyboardFocus();
@@ -417,7 +410,7 @@ void Player::restoreSettings() {
 bool Player::runSmokeStep(int step, const juce::File& fixture, const juce::File& screenshot) {
     if (step == 0) {
         volume_.setValue(0, juce::sendNotificationSync);
-        openArguments(fixture.getFullPathName().quoted());
+        openPaths({fixture.getFullPathName()});
         return true;
     }
     if (step == 1) {

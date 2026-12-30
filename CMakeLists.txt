@@ -15,7 +15,7 @@ set(ONDA_SDK "${CMAKE_SOURCE_DIR}/.deps/usr" CACHE PATH "Optional local GStreame
 find_path(GST_INCLUDE gst/gst.h HINTS "${ONDA_SDK}/include/gstreamer-1.0" PATH_SUFFIXES gstreamer-1.0 REQUIRED)
 find_path(GLIB_INCLUDE glib.h HINTS "${ONDA_SDK}/include/glib-2.0" PATH_SUFFIXES glib-2.0 REQUIRED)
 find_path(GLIB_CONFIG glibconfig.h HINTS "${ONDA_SDK}/lib/${CMAKE_LIBRARY_ARCHITECTURE}/glib-2.0/include" "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/glib-2.0/include" REQUIRED)
-add_library(onda_audio src/Audio.cpp src/Waveform.cpp)
+add_library(onda_audio src/Audio.cpp src/Waveform.cpp src/SingleInstance.cpp)
 target_include_directories(onda_audio PUBLIC src)
 target_include_directories(onda_audio SYSTEM PUBLIC ${GST_INCLUDE} ${GLIB_INCLUDE} ${GLIB_CONFIG})
 foreach(lib gstreamer-1.0 gstapp-1.0 gobject-2.0 glib-2.0)

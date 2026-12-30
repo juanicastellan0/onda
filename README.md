@@ -35,6 +35,7 @@ un archivo de audio después de instalarlo como predeterminado.
 - Guarda cola, volumen y salida seleccionada. Al iniciar desde el menú, recupera
   la cola en pausa. Abrir un archivo desde el escritorio inicia su reproducción.
 - Una sola instancia: los archivos abiertos desde el escritorio van a la ventana existente.
+  Se envían por un socket privado de la sesión (`$XDG_RUNTIME_DIR/onda.sock`).
 
 Atajos: Espacio para reproducir/pausar; ←/→ para retroceder/avanzar 5 segundos;
 Ctrl+O para abrir; +/− para zoom; 0 para ver la canción completa.
@@ -93,8 +94,8 @@ archivos originales.
 reproducción/pausa, búsqueda, cambio de salida conservando posición, fin de pista
 y recuperación después de un archivo inválido. Usa una salida silenciosa.
 
-`bash scripts/check.sh` compila y ejecuta las pruebas del motor, de instalación
-y del explorador gráfico (requiere Xvfb).
+`bash scripts/check.sh` compila y ejecuta las pruebas del motor, de instalación,
+del explorador gráfico y de instancia única (requiere Xvfb).
 La prueba del instalador usa directorios XDG temporales: comprueba asociaciones,
 restauración y respeto de una elección posterior sin cambiar las del usuario.
 
@@ -110,6 +111,9 @@ Ejecutarlo con `XDG_CONFIG_HOME` y `XDG_CACHE_HOME` temporales para aislar ajust
 directorios temporales: carpeta inicial, filtrado de audio, navegación, reproducción,
 agregado a cola y estados de carpetas vacías o inexistentes. Guarda una captura en
 `build/test-artifacts/browser.png`. No modifica la biblioteca del usuario.
+
+`python3 tests/test_instance.py` abre Onda varias veces con ajustes temporales y verifica
+que los archivos lleguen a la primera ventana, también tras un cierre inesperado.
 
 `xvfb-run -a build/onda_artefacts/Release/Onda --waveform-tests build/test-artifacts/waveform`
 verifica la línea central, movimiento de un mismo transitorio entre cuadros,

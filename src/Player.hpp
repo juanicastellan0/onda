@@ -12,7 +12,7 @@ class Player final : public juce::Component, public juce::FileDragAndDropTarget,
 public:
     Player();
     ~Player() override;
-    void openArguments(const juce::String& arguments);
+    void openPaths(const juce::StringArray& paths);
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress&) override;

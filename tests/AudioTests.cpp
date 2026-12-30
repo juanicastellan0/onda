@@ -1,10 +1,12 @@
 #include "Audio.hpp"
+#include "SingleInstance.hpp"
 #include "Waveform.hpp"
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <numbers>
 #include <stdexcept>
 #include <thread>
@@ -146,15 +148,36 @@ void decodeTests(const fs::path& directory) {
     error.clear();
     require(decodeWaveform((directory / "format.flac").string(), cancelled.get_token(), error).points.empty(), "cancelled waveform exits");
 }
+void singleInstanceTests(const fs::path& directory) {
+    std::mutex mutex;
+    std::vector<SingleInstance::Paths> received;
+    const auto handler = [&](SingleInstance::Paths paths) { std::lock_guard lock(mutex); received.push_back(std::move(paths)); };
+    const auto claim = [&](const SingleInstance::Paths& paths) { return SingleInstance(directory).claim(paths, handler); };
+    using Role = SingleInstance::Role;
+    // A stale socket from a crash must not block startup.
+    std::ofstream(directory / "onda.sock") << "stale";
+    {
+        SingleInstance primary(directory);
+        require(primary.claim({}, handler) == Role::primary, "first launch is the primary instance");
+        const SingleInstance::Paths tricky{"/m/Canción con espacios.mp3", "/m/dos  \"comillas\"\n.wav"};
+        require(claim(tricky) == Role::forwarded && claim({}) == Role::forwarded, "later launches are forwarded");
+        const SingleInstance::Paths many(10000, std::string(200, 'x'));
+        require(claim(many) == Role::forwarded, "large selections are forwarded");
+        std::lock_guard lock(mutex);
+        require(received.size() == 3 && received[0] == tricky && received[1].empty() && received[2] == many, "paths arrive intact and in order");
+    }
+    require(claim({"/m/a.wav"}) == Role::primary, "closing the primary releases the instance");
+}
 int main(int argc, char** argv) {
     gst_init(nullptr, nullptr);
     const fs::path directory = fs::temp_directory_path() / ("onda-tests-" + std::to_string(getpid()));
     fs::create_directories(directory);
     try {
+        singleInstanceTests(directory);
         waveformTests(directory);
         decodeTests(directory);
         playbackTests(directory, argc > 1 && std::string(argv[1]) == "--real-output");
-        std::cout << "PASS waveform, cache, zoom, decoding, play/pause, seek, device switching, EOS, recovery\n";
+        std::cout << "PASS single instance, waveform, cache, zoom, decoding, play/pause, seek, device switching, EOS, recovery\n";
         fs::remove_all(directory);
         return 0;
     } catch (const std::exception& e) {
