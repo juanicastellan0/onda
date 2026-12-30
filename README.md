@@ -63,15 +63,24 @@ otros formatos no son canciones decodificables.
 
 ## Compilar en Ubuntu 24.04
 
-Necesita CMake, Ninja, un compilador C++20, los requisitos gráficos de NeoBox y
-GStreamer con sus plugins base/good/bad/ugly/libav. Usa JUCE 9.0.2 del checkout
-vecino `../neobox/third_party/JUCE`; también se puede indicar otro checkout con
-`-DJUCE_SOURCE_DIR=/ruta/a/JUCE`. No modifica NeoBox.
+Necesita CMake, Ninja, un compilador C++20, los headers que pide JUCE en Linux y
+GStreamer con sus plugins base/good/bad/ugly/libav:
+
+```bash
+sudo apt install build-essential cmake ninja-build pkg-config \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav \
+  libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+  libfreetype-dev libfontconfig1-dev
+git clone --depth 1 --branch 9.0.2 https://github.com/juce-framework/JUCE.git ../JUCE
+```
+
+Sin `-DJUCE_SOURCE_DIR`, CMake busca JUCE en `../neobox/third_party/JUCE`.
 
 Con headers de GStreamer/GLib ya instalados:
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUCE_SOURCE_DIR="$PWD/../JUCE"
 cmake --build build -j 2
 ctest --test-dir build --output-on-failure
 ```
@@ -149,5 +158,8 @@ Las capturas quedan en el directorio indicado.
 - API oficial: [playbin](https://gstreamer.freedesktop.org/documentation/playback/playbin.html),
   [appsink](https://gstreamer.freedesktop.org/documentation/app/appsink.html),
   [DeviceMonitor](https://gstreamer.freedesktop.org/documentation/gstreamer/gstdevicemonitor.html).
-- JUCE mantiene su licencia propia; seguir las condiciones de la licencia utilizada
-  por NeoBox antes de distribuir binarios a terceros.
+
+## Licencia
+
+Onda se distribuye bajo la [GNU AGPLv3](LICENSE). JUCE y GStreamer mantienen sus
+propias licencias; Onda usa JUCE bajo la AGPLv3.
