@@ -74,14 +74,21 @@ bool runWaveViewTests(const juce::File& screenshots) {
         auto after = snapshot();
         save(screenshots.getChildFile("moving-7.png"), after);
         check(std::abs((transientX(after) - transientX(before)) + 200) < 4, "the same transient must move left behind the fixed marker");
-        const auto has = [&](juce::Colour colour, int from, int to) {
-            for (int x = from; x < to; ++x) for (int y = 0; y < 264; ++y) if (after.getPixelAt(x, y) == colour) return true;
-            return false;
-        };
-        for (const auto colour : {onda::colours::bass, onda::colours::middle, onda::colours::treble}) {
-            check(has(colour, 402, 790), "the three bands must be visible at once");
-            check(!has(colour, 0, 398), "played audio must be dimmed");
+        // The bands of this wave weigh .5, .1 x 1.6 and .02 x 4: every line is that one average.
+        const auto average = [](auto channel) { return (.5f * (onda::colours::bass.*channel)() + .16f * (onda::colours::middle.*channel)() + .08f * (onda::colours::treble.*channel)()) / .74f; };
+        const auto mixed = juce::Colour::fromFloatRGBA(average(&juce::Colour::getFloatRed), average(&juce::Colour::getFloatGreen), average(&juce::Colour::getFloatBlue), 1.0f);
+        const auto near = [](juce::Colour a, juce::Colour b) { return std::abs(a.getRed() - b.getRed()) <= 1 && std::abs(a.getGreen() - b.getGreen()) <= 1 && std::abs(a.getBlue() - b.getBlue()) <= 1; };
+        for (int x : {410, 500, 650, 780}) {
+            int painted = 0;
+            for (int y = 0; y < 230; ++y) {
+                const auto pixel = after.getPixelAt(x, y);
+                if (pixel == onda::colours::bg) continue;
+                check(near(pixel, mixed), "every line must have a single, averaged colour");
+                ++painted;
+            }
+            check(painted > 10, "the line must be visible");
         }
+        for (int x = 0; x < 398; ++x) for (int y = 0; y < 230; ++y) check(!near(after.getPixelAt(x, y), mixed), "played audio must be dimmed");
         view.setPosition(12, false);
         auto end = snapshot();
         check(wavePixels(end, {402, 35, 386, 210}) == 0, "audio must not repeat after the file ends");

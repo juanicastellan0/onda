@@ -77,12 +77,6 @@ void WaveView::drawWave(juce::Image& image, View view, juce::Colour background, 
     }
     juce::Image::BitmapData pixels(image, juce::Image::BitmapData::readWrite);
     const int centre = height / 2, playedWidth = dimPlayed ? width / 2 : 0;
-    struct Band { float level; juce::PixelARGB colour; };
-    // What already played stays visible but steps back.
-    const auto shade = [&](juce::Colour colour, bool played) { return (played ? colour.interpolatedWith(background, playedDim) : colour).getPixelARGB(); };
-    const juce::PixelARGB inks[2][3] = {
-        {shade(colours::bass, false), shade(colours::middle, false), shade(colours::treble, false)},
-        {shade(colours::bass, true), shade(colours::middle, true), shade(colours::treble, true)}};
     for (int x = 0; x < width; ++x) {
         const double from = view.start + x * secondsPerPixel, to = from + secondsPerPixel;
         if (to <= 0 || from >= wave_->seconds()) continue;
@@ -92,20 +86,21 @@ void WaveView::drawWave(juce::Image& image, View view, juce::Colour background, 
         for (auto i = first; i < last; ++i) {
             const auto& p = (*points)[i];
             peak = std::max(peak, p.peak);
-            low = std::max(low, p.low); mid = std::max(mid, p.mid); high = std::max(high, p.high);
+            low += p.low; mid += p.mid; high += p.high;
         }
-        // Music carries far less energy in the upper bands; the same weights as NeoBox balance them.
-        const auto& ink = inks[x < playedWidth];
-        Band bands[] = {{low, ink[0]}, {mid * 1.6f, ink[1]}, {high * 4.0f, ink[2]}};
-        std::sort(std::begin(bands), std::end(bands), [](const Band& a, const Band& b) { return a.level > b.level; });
-        const float tallest = std::max(bands[0].level, 1e-9f);
-        for (const auto& band : bands) {
-            const int half = static_cast<int>(std::lround(std::min(1.0f, peak) * band.level / tallest * static_cast<float>(height) * 0.46f));
-            if (half == 0 && &band != &bands[0]) continue;
-            const int top = std::max(0, centre - half), bottom = std::min(height - 1, centre + half);
-            auto* pixel = pixels.getPixelPointer(x, top);
-            for (int y = top; y <= bottom; ++y, pixel += pixels.lineStride) reinterpret_cast<juce::PixelRGB*>(pixel)->set(band.colour);
-        }
+        // Each line has one colour, the average of the bands by how much they sound. Music carries
+        // far less energy in the upper ones; the same weights as NeoBox balance them.
+        mid *= 1.6f; high *= 4.0f;
+        const float sum = low + mid + high;
+        const auto mix = [&](auto channel) { return (low * (colours::bass.*channel)() + mid * (colours::middle.*channel)() + high * (colours::treble.*channel)()) / sum; };
+        auto colour = sum > 0 ? juce::Colour::fromFloatRGBA(mix(&juce::Colour::getFloatRed), mix(&juce::Colour::getFloatGreen), mix(&juce::Colour::getFloatBlue), 1.0f) : colours::muted;
+        // What already played stays visible but steps back.
+        if (x < playedWidth) colour = colour.interpolatedWith(background, playedDim);
+        const auto ink = colour.getPixelARGB();
+        const int half = static_cast<int>(std::lround(std::min(1.0f, peak) * static_cast<float>(height) * 0.46f));
+        const int top = std::max(0, centre - half), bottom = std::min(height - 1, centre + half);
+        auto* pixel = pixels.getPixelPointer(x, top);
+        for (int y = top; y <= bottom; ++y, pixel += pixels.lineStride) reinterpret_cast<juce::PixelRGB*>(pixel)->set(ink);
     }
 }
 void WaveView::paint(juce::Graphics& g) {

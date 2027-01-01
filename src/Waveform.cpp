@@ -31,9 +31,9 @@ void Waveform::buildLevels() {
             if (i + 1 < source.size()) {
                 const auto& next = source[i + 1];
                 combined.peak = std::max(combined.peak, next.peak);
-                combined.low = std::max(combined.low, next.low);
-                combined.mid = std::max(combined.mid, next.mid);
-                combined.high = std::max(combined.high, next.high);
+                combined.low = (combined.low + next.low) / 2;
+                combined.mid = (combined.mid + next.mid) / 2;
+                combined.high = (combined.high + next.high) / 2;
             }
             reduced.push_back(combined);
         }

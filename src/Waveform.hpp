@@ -13,7 +13,7 @@ struct Waveform {
     static constexpr int framesPerPoint = 48; // 500 points/sec: one peak every 2 ms.
     std::uint64_t frames{};
     std::vector<Point> points;
-    // Coarser per-band maxima keep drawing proportional to screen width.
+    // Coarser levels (highest peak, average bands) keep drawing proportional to screen width.
     std::vector<std::vector<Point>> levels;
     void buildLevels();
     double seconds() const { return static_cast<double>(frames) / rate; }

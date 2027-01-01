@@ -19,9 +19,11 @@ un archivo de audio o video después de instalarlo como predeterminado.
 - Cola con anterior/siguiente, aleatorio y repetición de tema o cola. El aleatorio
   pasa por todos los temas antes de repetir, y **Anterior** vuelve al que sonó antes.
 - Doble clic en una canción de la cola para escucharla; Supr o **×** la quita.
-- Forma de onda en tres capas superpuestas: graves verdes, medios azules y agudos
-  claros. La capa más alta llega al pico real del audio y lo ya escuchado se atenúa. La línea amarilla queda fija en el centro y el audio se
-  desplaza detrás, también al buscar en pausa y en los extremos del archivo.
+- Forma de onda en colores: cada línea tiene un único color, el promedio de sus graves
+  (verde), medios (azul) y agudos (claro) según cuánto suena cada uno. La altura es el
+  pico real del audio y lo ya escuchado se atenúa. La línea amarilla queda fija en el
+  centro y el audio se desplaza detrás, también al buscar en pausa y en los extremos
+  del archivo.
   Abre con 8 segundos visibles, con análisis cada 2 ms (500 puntos por segundo),
   dibujo a la resolución física de la pantalla y actualización de hasta 60 Hz.
   Se calcula en segundo plano y se guarda en caché. Los resúmenes por niveles
